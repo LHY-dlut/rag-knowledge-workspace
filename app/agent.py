@@ -23,6 +23,7 @@ from app.schemas import (
     RewriteDecision,
 )
 from app.strategies import expanded_queries
+from app.temporal_binding import answer_year_predicate_binding
 from app.tools import (
     CALCULATOR_TOOL,
     CLOCK_TOOL,
@@ -496,6 +497,25 @@ class RAGAgent:
                 )
                 if scope_review is not None:
                     protocol["scope_review"] = scope_review
+                if judgment.passed and getattr(
+                    self.provider, "supports_check_source_predicate_parts", False
+                ):
+                    temporal = answer_year_predicate_binding(rendered, sources, scope_review)
+                    protocol["answer_year_predicate_binding"] = temporal
+                    if not temporal["passed"]:
+                        protocol["passed"] = False
+                        protocol["failure_types"] = temporal["failure_types"]
+                        judgment = Judgment(
+                            passed=False,
+                            reason=(
+                                "答案年份未绑定到当前事实的主证据与同句数值："
+                                + json.dumps(temporal["unsupported_years"], ensure_ascii=False)[
+                                    :600
+                                ]
+                                + "。请仅保留能由同一事实证据支持的年份；"
+                                "若证据没有所问时间范围，应限定回答或拒答。"
+                            ),
+                        )
             except CheckProtocolError:
                 # An invalid check is neither evidence nor permission to publish.
                 # It is also not evidence against the draft: a protocol failure
