@@ -341,7 +341,14 @@ async def review_atomic_scope(
         modes = (
             atom["mode"] != "undetermined"
             and claim.source_mode != "undetermined"
-            and (atom["mode"] == claim.source_mode or (no_upgrade and atom["mode"] != "asserted"))
+            and (
+                atom["mode"] == claim.source_mode
+                or (
+                    no_upgrade
+                    and atom["mode"] != "asserted"
+                    and "document_limitation" not in {atom["mode"], claim.source_mode}
+                )
+            )
         )
         voices = (
             atom["voice"] != "undetermined"

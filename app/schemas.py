@@ -181,6 +181,10 @@ def _no_upgrade_preserved(answer_values: list[str], source_values: list[str]) ->
         return False
     if set(answer_values) == set(source_values):
         return True
+    # "The document does not specify X" is a claim about a specific absence.
+    # A positive assertion, plan or suggestion is not a weaker version of it.
+    if "document_limitation" in answer_values or "document_limitation" in source_values:
+        return False
     if "asserted" in answer_values and "asserted" not in source_values:
         return False
     return not ("fact" in answer_values and "fact" not in source_values)

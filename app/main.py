@@ -125,7 +125,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
             await provider.close()
             await close_database()
 
-    app = FastAPI(title="知序 Agentic RAG 知识工作台", version="1.86.0", lifespan=lifespan)
+    app = FastAPI(title="知序 Agentic RAG 知识工作台", version="1.87.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
