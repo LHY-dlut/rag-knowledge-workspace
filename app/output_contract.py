@@ -42,6 +42,14 @@ def check_output_contract(task: str, payload: dict, schema: dict) -> dict:
         "mode_allowed_values": list(fields["mode"]["enum"]),
         "voice_allowed_values": list(fields["voice"]["enum"]),
         "mode_and_voice_are_separate_fields": True,
+        # fragment_ids 是注册表选项，predicate_id 不是：它是模型自造的局部标识，
+        # 只受格式约束。这里复述 wire schema 里已有的 pattern，不新增也不放宽校验，
+        # 与 mode/voice 的允许值同源，避免契约与实现漂移。
+        "predicate_id_pattern": fields["predicate_id"]["pattern"],
+        "predicate_id_max_characters": fields["predicate_id"]["maxLength"],
+        "predicate_id_is_model_generated_local_label": True,
+        "predicate_id_is_not_a_registry_option": True,
+        "predicate_id_legal_examples": ["P1", "P2"],
         "reason_max_characters": fields["reason"]["maxLength"],
         "reason_target_characters": 80,
         "semantic_support_not_prejudged": True,
