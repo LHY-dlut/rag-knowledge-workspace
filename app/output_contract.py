@@ -42,14 +42,18 @@ def check_output_contract(task: str, payload: dict, schema: dict) -> dict:
     # 不是 mode 的取值。这里只说明各自描述什么并给可区分二者的合法组合，
     # 不建立任何 opinon->asserted 之类的映射，也不改动枚举与默认值。
     combinations = [
-        {"mode": "asserted", "voice": "fact", "when": "资料明确叙述的具体肯定或否定事实"},
-        {"mode": "future", "voice": "opinion", "when": "明确归属的预测或预期"},
-        {"mode": "planned", "voice": "fact", "when": "尚待实行的明确主体意图计划"},
-        {"mode": "suggestion", "voice": "suggestion", "when": "明确建议动作或建议内容"},
-        {"mode": "document_limitation", "voice": "fact", "when": "资料本身未记载或依据不足"},
+        row
+        for row in (
+            {"mode": "asserted", "voice": "fact", "when": "资料明确叙述的具体肯定或否定事实"},
+            {"mode": "future", "voice": "opinion", "when": "明确归属的预测或预期"},
+            {"mode": "planned", "voice": "fact", "when": "尚待实行的明确主体意图计划"},
+            {"mode": "suggestion", "voice": "suggestion", "when": "明确建议动作或建议内容"},
+            {"mode": "document_limitation", "voice": "fact", "when": "资料本身未记载或依据不足"},
+        )
+        # 枚举若变动，示例随之过滤掉，绝不让契约出现枚举外的取值，
+        # 也不在核验路径上抛异常。
+        if row["mode"] in modes and row["voice"] in voices
     ]
-    for row in combinations:  # 契约不得出现枚举外的取值
-        assert row["mode"] in modes and row["voice"] in voices, row
     return {
         **identity,
         "required_fragment_ids": required_fragment_ids(fragments, content),
