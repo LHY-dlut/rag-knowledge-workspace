@@ -36,12 +36,31 @@ def check_output_contract(task: str, payload: dict, schema: dict) -> dict:
     else:
         raise ValueError("Unsupported output contract task")
     fields = schema["$defs"]["AnswerRangePredicate"]["properties"]
+    modes = list(fields["mode"]["enum"])
+    voices = list(fields["voice"]["enum"])
+    # 两个字段描述的是不同维度，枚举互不相同：opinion 只是 voice 的取值之一，
+    # 不是 mode 的取值。这里只说明各自描述什么并给可区分二者的合法组合，
+    # 不建立任何 opinon->asserted 之类的映射，也不改动枚举与默认值。
+    combinations = [
+        {"mode": "asserted", "voice": "fact", "when": "资料明确叙述的具体肯定或否定事实"},
+        {"mode": "future", "voice": "opinion", "when": "明确归属的预测或预期"},
+        {"mode": "planned", "voice": "fact", "when": "尚待实行的明确主体意图计划"},
+        {"mode": "suggestion", "voice": "suggestion", "when": "明确建议动作或建议内容"},
+        {"mode": "document_limitation", "voice": "fact", "when": "资料本身未记载或依据不足"},
+    ]
+    for row in combinations:  # 契约不得出现枚举外的取值
+        assert row["mode"] in modes and row["voice"] in voices, row
     return {
         **identity,
         "required_fragment_ids": required_fragment_ids(fragments, content),
-        "mode_allowed_values": list(fields["mode"]["enum"]),
-        "voice_allowed_values": list(fields["voice"]["enum"]),
+        "mode_allowed_values": modes,
+        "voice_allowed_values": voices,
         "mode_and_voice_are_separate_fields": True,
+        "mode_describes": "该关系的情态与时间性：是否已被断言发生、将来、计划、可能、许可、讨论、建议，或资料未载",
+        "voice_describes": "同一关系的内容归属：具体事实、明确归属的观点或预测、明确建议",
+        "mode_and_voice_are_independent_dimensions": True,
+        "opinion_is_a_voice_value_not_a_mode_value": "opinion" in voices and "opinion" not in modes,
+        "mode_voice_legal_combinations": combinations,
         # fragment_ids 是注册表选项，predicate_id 不是：它是模型自造的局部标识，
         # 只受格式约束。这里复述 wire schema 里已有的 pattern，不新增也不放宽校验，
         # 与 mode/voice 的允许值同源，避免契约与实现漂移。
