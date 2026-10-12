@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import Field, StrictInt, model_validator
 
 from app.agent import GraphState, RAGAgent, citation_check
+from app.evaluation_metrics import summarize_results
 from app.models import AgentRun, EvaluationRun, KnowledgeBase
 from app.providers import ModelProvider, tokenize
 from app.schemas import EvaluationCase, MetadataFilter, StrictModel
@@ -59,6 +60,7 @@ async def run_evaluation(
                 raise ValueError("人工相关子块标注包含不存在或未授权的 ID")
     for case in cases:
         started = time.perf_counter()
+        graph_elapsed_ms, judge_started, state = None, None, None
         run = await AgentRun.create(
             owner_id=owner_id,
             kb_id=kb.id,
@@ -80,6 +82,7 @@ async def run_evaluation(
         }
         try:
             state = await agent.graph.ainvoke(initial, config={"recursion_limit": 64})
+            graph_elapsed_ms = round((time.perf_counter() - started) * 1000)
             sources = (
                 [s.model_dump() for s in state.get("retrieval", {}).sources]
                 if state.get("retrieval")
@@ -104,11 +107,18 @@ async def run_evaluation(
             }
             # Demo lexical counts are never sent to a real Judge as suggested scores.
             judge_payload = {"demo_metrics": demo_counts} if evaluation.provider == "demo" else {}
+            judge_started = time.perf_counter()
             judge = await provider.structured(
                 JudgeCounts,
                 "evaluation",
                 {
                     "question": case.question,
+                    "answer_is_refusal": state.get("rejected", False),
+                    "context_scoring_instruction": (
+                        "Context Precision 与 Context Recall 仅对照 question、reference_facts"
+                        "和 sources 独立评估；不得因系统拒答而将上下文分数置零。"
+                        "Faithfulness 与 Answer Relevancy 只针对 answer，不能评分 reference_answer。"
+                    ),
                     "history": [message.model_dump() for message in case.history],
                     "reference_answer": case.reference_answer,
                     "reference_facts": case.reference_facts,
@@ -124,6 +134,7 @@ async def run_evaluation(
                     **judge_payload,
                 },
             )
+            judge_elapsed_ms = round((time.perf_counter() - judge_started) * 1000)
             if any(
                 i < 0 or i >= len(case.reference_facts)
                 for i in judge.supported_reference_fact_indices
@@ -164,9 +175,11 @@ async def run_evaluation(
                 if sources
                 else 0,
                 "faithfulness": judge.supported_answer_claim_count / judge.answer_claim_count
-                if judge.answer_claim_count
+                if judge.answer_claim_count and not state.get("rejected", False)
                 else None,
-                "answer_relevancy": judge.answer_relevancy,
+                "answer_relevancy": judge.answer_relevancy
+                if not state.get("rejected", False)
+                else None,
                 "document_recall": len(retrieved_doc_ids & set(case.relevant_document_ids))
                 / len(set(case.relevant_document_ids))
                 if case.relevant_document_ids
@@ -184,10 +197,15 @@ async def run_evaluation(
                 "sources": sources,
                 "metrics": metrics,
                 "judge": judge.model_dump(),
+                "judge_model": getattr(
+                    getattr(provider, "settings", None), "generation_model", None
+                ),
                 "run_id": run.id,
                 "config": kb.config,
                 "mode": mode,
                 "status": "passed",
+                "graph_elapsed_ms": graph_elapsed_ms,
+                "judge_elapsed_ms": judge_elapsed_ms,
                 "auxiliary_label_status": "human" if labels is not None else "missing",
                 "retrieval": state["retrieval"].model_dump(
                     exclude={"candidates": {"__all__": {"embedding"}}}
@@ -220,7 +238,10 @@ async def run_evaluation(
                     "retrieval_f1",
                 )
             )
-            missing.update(elapsed_ms=round((time.perf_counter() - started) * 1000), rejected=None)
+            missing.update(
+                elapsed_ms=round((time.perf_counter() - started) * 1000),
+                rejected=state.get("rejected", False) if state is not None else None,
+            )
             results.append(
                 {
                     "question": case.question,
@@ -230,6 +251,21 @@ async def run_evaluation(
                     "run_id": run.id,
                     "config": kb.config,
                     "mode": mode,
+                    "error_stage": "judge" if state is not None else "graph",
+                    "graph_elapsed_ms": graph_elapsed_ms,
+                    "judge_elapsed_ms": round((time.perf_counter() - judge_started) * 1000)
+                    if judge_started is not None
+                    else None,
+                    **(
+                        {
+                            "answer": state["answer"],
+                            "sources": [s.model_dump() for s in state["retrieval"].sources]
+                            if state.get("retrieval")
+                            else [],
+                        }
+                        if state is not None
+                        else {}
+                    ),
                 }
             )
             await AgentRun.filter(id=run.id).update(
@@ -239,30 +275,14 @@ async def run_evaluation(
         except BaseException:
             await AgentRun.filter(id=run.id).update(status="failed", error="评测执行中断")
             raise
-    aggregate = {}
-    for name in (
-        "retrieval_precision",
-        "retrieval_recall",
-        "retrieval_f1",
-        "context_recall",
-        "context_precision",
-        "faithfulness",
-        "answer_relevancy",
-        "document_recall",
-        "context_relevance_fraction",
-        "elapsed_ms",
-    ):
-        values = [r["metrics"][name] for r in results if r["metrics"][name] is not None]
-        aggregate[name] = mean(values) if values else None
-    refusals = [
-        float(r["metrics"]["rejected"]) for r in results if r["metrics"]["rejected"] is not None
-    ]
-    aggregate["refusal_rate"] = mean(refusals) if refusals else None
+    summary = summarize_results(results)
+    aggregate = summary["metrics"]
     status = "partial_missing" if any(r["status"] == "missing" for r in results) else "completed"
     await EvaluationRun.filter(id=evaluation.id).update(
         status=status, metrics=aggregate, results=results
     )
     return {
+        **summary,
         "id": evaluation.id,
         "status": status,
         "metrics": aggregate,

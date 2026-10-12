@@ -11,6 +11,7 @@ import { markInterruptedSteps, stepStatusText } from './run_state.js'
 import { streamThenRefresh } from './chat_completion.js'
 import ArtifactCard from './ArtifactCard.vue'
 import { mergeArtifacts } from './artifact_view.js'
+import { qualityMetrics, qualityText, qualitySummary, summaryText, graphP95Text } from './evaluation_metrics.js'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 // Tab-scoped session restores login after refresh; passwords are never persisted.
@@ -299,11 +300,11 @@ async function showEvaluation(id) {
 async function drawChart() {
   await nextTick(); if (!chartEl.value || !evaluation.value?.metrics) return
   chart?.dispose(); chart = echarts.init(chartEl.value)
-  const labels = ['Context Recall', 'Context Precision', 'Faithfulness', 'Answer Relevancy']
-  const metrics = evaluation.value.metrics
-  chart.setOption({ grid: { top: 12, right: 24, bottom: 30, left: 125 }, tooltip: {},
+  const scores = qualityMetrics.map(([key, label]) => ({ label, ...qualitySummary(evaluation.value, key) }))
+  const labels = scores.map(score => `${score.label}（n=${score.n ?? '未记录'}）`)
+  chart.setOption({ grid: { top: 12, right: 24, bottom: 30, left: 185 }, tooltip: {},
     xAxis: { type: 'value', min: 0, max: 1 }, yAxis: { type: 'category', data: labels, inverse: true },
-    series: [{ type: 'bar', data: ['context_recall', 'context_precision', 'faithfulness', 'answer_relevancy'].map(k => metrics[k]),
+    series: [{ type: 'bar', data: scores.map(score => score.value),
       barWidth: 20, itemStyle: { color: '#42816e', borderRadius: [0, 5, 5, 0] } }],
   })
 }
@@ -386,7 +387,30 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
         <section v-if="page === 'strategy'" class="panel"><div class="panel-title"><h3>七个检索开关</h3><el-select v-model="preset" style="width: 200px" @change="applyPreset"><el-option label="当前自定义策略" value="custom"/><el-option label="基线 · 纯向量" value="dense"/><el-option label="进阶 · 混合检索" value="hybrid"/><el-option label="完整链路" value="full"/></el-select><el-button type="primary" @click="saveStrategy">保存策略</el-button></div><div class="switch-grid"><div v-for="[key, label, description] in switches" :key="key" class="switch-item"><div><h4>{{ label }}</h4><p>{{ description }}</p></div><el-switch v-model="config[key]"/></div></div><h3>检索与分块参数</h3><el-select v-model="config.chunk_strategy" style="width: 220px"><el-option label="递归分块 · 默认500字" value="recursive"/><el-option label="递归短片段 · 默认250字" value="recursive_short"/><el-option label="父子分块 · 默认1200/300字" value="parent_child"/></el-select><el-alert title="分块参数以字符计数；修改后需重建已有文档索引。直接重建将恢复原始文档内容，覆盖人工片段修正。" type="info" :closable="false"/><div class="config-grid"><label v-for="[key, label, min, max] in numeric" :key="key">{{ label }}<el-input-number v-model="config[key]" :min="min" :max="max"/></label><label>重排相关性阈值<el-input-number v-model="config.rerank_threshold" :min="0" :max="1" :step="0.05" :precision="2"/></label><label>余弦阈值（纯向量档）<el-input-number v-model="config.cosine_threshold" :min="-1" :max="1" :step="0.05" :precision="2"/></label></div></section>
         <template v-if="page === 'tools'"><section class="panel"><h3>工具中心</h3><div v-for="tool in tools" :key="tool.name" class="switch-item"><div><h4>{{ tool.name }}</h4><p>{{ tool.description }}</p></div><el-switch v-model="tool.enabled" :disabled="tool.name === 'search_knowledge'" @change="toggleTool(tool)"/></div><p class="muted">工具只在当前用户授权范围内执行；新增外部工具需在后端注册实现。</p></section><section class="panel result-panel"><div class="panel-title"><h3>回答提示词</h3><el-button type="primary" @click="savePrompt">保存</el-button></div><el-input v-model="prompt" type="textarea" :rows="8"/></section></template>
         <template v-if="page === 'evaluation'"><section class="panel"><div class="panel-title"><div><h3>评测样本</h3><p class="muted">填写问题、参考答案和原子事实。参考事实用于判断检索覆盖率。</p></div><div class="inline"><el-button :loading="evalBusy" @click="generateDataset">从文档生成 5 条</el-button><el-button :loading="evalBusy" @click="compareStrategies">三档策略对比</el-button><el-button type="primary" :loading="evalBusy" @click="evaluate">运行评测</el-button></div></div><el-input v-model="evaluationCases" type="textarea" :rows="10" class="code-input"/><el-alert v-if="health.provider === 'demo'" title="演示模式只使用词法匹配，不代表 Qwen 或真实 RAG 质量。" type="warning" :closable="false"/></section><section class="panel result-panel"><div class="panel-title"><h3>可复用测评集</h3><div class="inline"><el-input v-model="datasetName" placeholder="测评集名称"/><el-button @click="saveDataset">保存当前样本</el-button></div></div><button v-for="item in datasets" :key="item.id" class="history-item" @click="evaluationCases = JSON.stringify(item.cases, null, 2)">{{ item.name }} · {{ item.origin }} · {{ item.cases.length }} 条（点击载入）</button></section>
-<section v-if="comparison" class="panel result-panel"><h3>三档策略对比</h3><p class="muted">同一批问题、相同资料、单轮 RAG；实际测量质量与耗时。</p><el-table :data="comparison.comparisons"><el-table-column prop="strategy" label="策略"/><el-table-column v-for="key in ['context_recall','context_precision','faithfulness','answer_relevancy','elapsed_ms']" :key="key" :label="key" min-width="140"><template #default="{ row }">{{ row.metrics[key]?.toFixed(3) ?? '缺失 / 不适用' }}</template></el-table-column></el-table><details v-for="item in comparison.comparisons" :key="item.id"><summary>{{ item.strategy }} · 逐题回答与引用</summary><pre>{{ JSON.stringify(item.results, null, 2) }}</pre></details></section><section v-if="evaluation" class="panel result-panel"><h3>质量指标</h3><p v-if="evaluation.status === 'partial_missing'" class="muted">部分评测或 Judge 失败，缺失指标不计入均值。</p><div ref="chartEl" class="metric-chart"></div><el-table :data="evaluation.results"><el-table-column prop="question" label="问题" min-width="220"/><el-table-column prop="answer" label="回答" min-width="260" show-overflow-tooltip/><el-table-column label="Recall" width="90"><template #default="{ row }">{{ row.metrics.context_recall?.toFixed(2) ?? '缺失' }}</template></el-table-column><el-table-column label="Faithfulness" width="110"><template #default="{ row }">{{ row.metrics.faithfulness?.toFixed(2) ?? '缺失 / 不适用' }}</template></el-table-column></el-table></section><section class="panel result-panel"><h3>历史评测</h3><button v-for="item in evaluationHistory" :key="item.id" class="history-item" @click="showEvaluation(item.id)">{{ item.id.slice(0, 8) }} · {{ item.provider }} · {{ item.status }}</button></section></template>
+<section v-if="comparison" class="panel result-panel">
+  <h3>三档策略对比</h3><p class="muted">同一批问题、相同资料、单轮 RAG；n 为各指标有效题数。Faithfulness 和 Answer Relevancy 排除拒答。</p>
+  <el-table :data="comparison.comparisons">
+    <el-table-column prop="strategy" label="策略"/>
+    <el-table-column v-for="[key, label] in qualityMetrics" :key="key" :label="label" min-width="175"><template #default="{ row }">{{ summaryText(row, key) }}</template></el-table-column>
+    <el-table-column label="拒答率" min-width="100"><template #default="{ row }">{{ row.metrics.refusal_rate != null ? `${(row.metrics.refusal_rate * 100).toFixed(1)}%` : '缺失' }}</template></el-table-column>
+    <el-table-column label="回答耗时 P95（不含评分）" min-width="195"><template #default="{ row }">{{ graphP95Text(row) }}</template></el-table-column>
+  </el-table>
+  <details v-for="item in comparison.comparisons" :key="item.id"><summary>{{ item.strategy }} · 逐题回答与引用</summary><pre>{{ JSON.stringify(item.results, null, 2) }}</pre></details>
+</section>
+<section v-if="evaluation" class="panel result-panel">
+  <h3>质量指标</h3>
+  <p class="muted">Faithfulness 和 Answer Relevancy 只评分发布答案，拒答单列。上下文指标独立评分；缺失不作为零分。</p>
+  <p v-if="evaluation.status === 'partial_missing'" class="muted">部分评测或 Judge 失败，缺失指标不计入均值。</p>
+  <p class="muted">回答耗时 P95（不含评分）：{{ graphP95Text(evaluation) }} · 单题费用：{{ evaluation.cost?.per_unit_yuan != null ? `${evaluation.cost.per_unit_yuan.toFixed(4)} 元` : '缺少逐次用量，未统计' }}</p>
+  <div ref="chartEl" class="metric-chart"></div>
+  <el-table :data="evaluation.results">
+    <el-table-column prop="question" label="问题" min-width="220"/>
+    <el-table-column prop="answer" label="回答" min-width="260" show-overflow-tooltip/>
+    <el-table-column label="作答状态" width="110"><template #default="{ row }">{{ row.metrics?.rejected === true ? '拒答' : row.metrics?.rejected === false ? '已作答' : '未完成' }}</template></el-table-column>
+    <el-table-column v-for="[key, label] in qualityMetrics" :key="key" :label="label" min-width="150"><template #default="{ row }">{{ qualityText(row, key) }}</template></el-table-column>
+  </el-table>
+</section>
+<section class="panel result-panel"><h3>历史评测</h3><button v-for="item in evaluationHistory" :key="item.id" class="history-item" @click="showEvaluation(item.id)">{{ item.id.slice(0, 8) }} · {{ item.provider }} · {{ item.status }}</button></section></template>
 
         <section v-if="page === 'applications'" class="panel"><div class="panel-title"><div><h3>应用管理</h3><p class="muted">为同一知识库配置多个客服应用，再到知识问答中选择。</p></div><el-button type="primary" @click="applicationDialog()">创建应用</el-button></div><el-table :data="applications"><el-table-column prop="name" label="应用"/><el-table-column prop="strategy" label="检索策略"/><el-table-column prop="mode" label="运行模式"/><el-table-column prop="welcome" label="欢迎语" min-width="220" show-overflow-tooltip/><el-table-column label="操作"><template #default="{ row }"><el-button text @click="applicationDialog(row)">编辑</el-button></template></el-table-column></el-table></section>
         <section v-if="page === 'feedback'" class="panel"><h3>对话反馈</h3><p class="muted">把真实问题整理成测评集时，请人工填写标准答案和原子事实。</p><div v-for="item in feedbackItems" :key="item.id" class="chunk-card"><div class="panel-title"><b>{{ item.helpful ? '有帮助' : '没有帮助' }} · {{ item.question }}</b><el-button @click="correctFeedback(item)">订正为测评样本</el-button></div><p>{{ item.answer }}</p><p v-if="item.comment">{{ item.comment }}</p></div><p v-if="!feedbackItems.length" class="muted">回答后点击“有帮助 / 没有帮助”，这里会显示记录。</p></section>

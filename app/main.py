@@ -21,6 +21,7 @@ from app.artifacts import list_artifacts
 from app.chat_jobs import ChatWorker, finish_error, journal, replay_events
 from app.database import close_database, init_database
 from app.evaluation import run_evaluation
+from app.evaluation_metrics import summarize_results
 from app.ingestion import IngestionService, IngestionWorker
 from app.management import owned_application
 from app.management import router as management_router
@@ -714,7 +715,8 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
                 "id": item.id,
                 "status": item.status,
                 "results": item.results,
-                "metrics": item.metrics,
+                **summarize_results(item.results),
+                "stored_metrics": item.metrics,
                 "provider": item.provider,
                 "error": item.error,
             }

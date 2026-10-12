@@ -1,0 +1,37 @@
+export const qualityMetrics = [
+  ['faithfulness', 'Faithfulness'],
+  ['answer_relevancy', 'Answer Relevancy'],
+  ['context_precision', 'Context Precision'],
+  ['context_recall', 'Context Recall'],
+]
+
+const answerMetrics = new Set(['faithfulness', 'answer_relevancy'])
+
+export function qualityValue(row, key) {
+  if (answerMetrics.has(key) && row.metrics?.rejected === true) return null
+  const value = row.metrics?.[key]
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
+}
+
+export function qualityText(row, key) {
+  if (answerMetrics.has(key) && row.metrics?.rejected === true) return '拒答，不适用'
+  return qualityValue(row, key)?.toFixed(3) ?? '缺失 / 不适用'
+}
+
+export function qualitySummary(evaluation, key) {
+  if (Array.isArray(evaluation?.results)) {
+    const values = evaluation.results.map(row => qualityValue(row, key)).filter(v => v !== null)
+    return { value: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null, n: values.length }
+  }
+  return { value: qualityValue({ metrics: evaluation?.metrics }, key), n: evaluation?.metric_counts?.[key]?.valid ?? null }
+}
+
+export function summaryText(evaluation, key) {
+  const { value, n } = qualitySummary(evaluation, key)
+  return `${value?.toFixed(3) ?? '缺失 / 不适用'}（n=${n ?? '未记录'}）`
+}
+
+export function graphP95Text(evaluation) {
+  const duration = evaluation?.latency?.graph?.p95_ms
+  return typeof duration === 'number' && Number.isFinite(duration) ? `${(duration / 1000).toFixed(2)} s` : '未记录'
+}
