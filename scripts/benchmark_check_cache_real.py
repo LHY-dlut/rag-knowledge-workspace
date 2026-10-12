@@ -105,6 +105,8 @@ async def main(args):
         check_source_window_projection=False,
     )
     ledger = Ledger(output / "ledger.sqlite3", cap=60, cost_cap=1.0)
+    if any(row["status"] in {"uncertain", "inflight"} for row in ledger.summary()["calls"]):
+        raise RuntimeError("Unknown dispatch remains; no further calls allowed on resume")
     transport = DurableTransport(ledger)
     provider = DashScopeProvider(settings, transport)
     cache = {}
