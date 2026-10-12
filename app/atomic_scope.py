@@ -227,7 +227,9 @@ async def review_atomic_scope(
             registered = next(
                 s for s in evidence_spans(source) if s["span_id"] == evidence["span_id"]
             )
-            key = (source["source_id"], source["content"], registered["span_id"])
+            from app.projection_cache import projection_key
+
+            key = projection_key(provider, source, registered)
             if key not in cache:
                 source_payload_independent = {
                     "source_id": source["source_id"],

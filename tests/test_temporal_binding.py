@@ -175,7 +175,7 @@ async def test_agent_never_publishes_year_without_primary_fact_binding(
                 [source],
             )
 
-    async def scope_review(provider, judgment, rendered, sources, query):
+    async def scope_review(provider, judgment, rendered, sources, query, **kwargs):
         return judgment, reviewed["scope"]
 
     monkeypatch.setattr(agent_module, "validate_check_scope", scope_review)

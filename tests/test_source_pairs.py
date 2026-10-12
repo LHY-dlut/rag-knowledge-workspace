@@ -194,7 +194,9 @@ async def test_request_local_source_cache_never_crosses_document_content():
     )
     assert first["scope_model_requests"] == 4 and second["scope_model_requests"] == 3
     assert sum(t == "check_source_predicate_parts" for t, _ in provider.calls) == 1
-    assert all(key[1] == SOURCE["content"] for key in cache)
+    # The cache key binds source version, text, span, model and prompt contract;
+    # the text is what a later document edit has to invalidate.
+    assert all(SOURCE["content"] in key for key in cache)
     changed = {**SOURCE, "content": "培训拟下周进行，值班已开展。"}
     changed_refs = [{"source_id": "S1", **evidence_spans(changed)[0]}]
     third, _ = await review_atomic_scope(
@@ -210,7 +212,11 @@ async def test_request_local_source_cache_never_crosses_document_content():
     )
     assert third["scope_model_requests"] == 4
     assert sum(t == "check_source_predicate_parts" for t, _ in provider.calls) == 2
-    assert len(cache) == 2 and {key[1] for key in cache} == {SOURCE["content"], changed["content"]}
+    assert len(cache) == 2
+    assert all(
+        any(content in key for key in cache)
+        for content in (SOURCE["content"], changed["content"])
+    )
 
 
 @pytest.mark.parametrize("invalid", ["undetermined_mode", "undetermined_voice"])
@@ -281,3 +287,40 @@ async def test_actual_provider_schemas_ids_and_full_paired_flow():
         assert all(b["response_format"] == {"type": "json_object"} for b in bodies)
     finally:
         await provider.close()
+
+
+async def test_run_scoped_cache_reuses_source_projection_across_regenerations():
+    """A regenerated draft must not re-project source spans that cannot change.
+
+    This is the behaviour the quality round depends on: the draft text moves
+    between check rounds, so answer-side and grounded-relation checks run again,
+    but the source side is read-only and its projection is reused.
+    """
+    from app.atomic_scope import review_atomic_scope
+    from app.projection_cache import _RUN_CACHES, run_cache
+
+    _RUN_CACHES.clear()
+    provider = PairedProvider()
+    focus = answer_spans(GOOD)[0]
+    refs = [{"source_id": "S1", **evidence_spans(SOURCE)[0]}]
+    cache = run_cache("run-under-test")
+
+    first, _ = await review_atomic_scope(
+        provider, GOOD, focus, [focus], [SOURCE], {"S1"}, "问题",
+        source_evidence=refs, source_projection_cache=cache,
+    )
+    after_first = sum(t == "check_source_predicate_parts" for t, _ in provider.calls)
+
+    # Same source, same span, but a regenerated draft -- the case that repeats
+    # inside one run.
+    second, _ = await review_atomic_scope(
+        provider, GOOD, focus, [focus], [SOURCE], {"S1"}, "问题",
+        source_evidence=refs, source_projection_cache=cache,
+    )
+    after_second = sum(t == "check_source_predicate_parts" for t, _ in provider.calls)
+
+    assert after_first == 1
+    assert after_second == after_first, "source projection was repeated within one run"
+    assert second["scope_model_requests"] < first["scope_model_requests"]
+    assert len(cache) == 1
+    _RUN_CACHES.clear()

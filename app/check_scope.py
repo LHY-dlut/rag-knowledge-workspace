@@ -41,7 +41,14 @@ def literal_edit_view(answer_span: dict, evidence: dict) -> dict:
     }
 
 
-async def validate_check_scope(provider, judgment, answer: str, sources: list[dict], query: str):
+async def validate_check_scope(
+    provider,
+    judgment,
+    answer: str,
+    sources: list[dict],
+    query: str,
+    source_projection_cache: dict | None = None,
+):
     if not judgment.passed or not getattr(provider, "supports_check_scope_binding", False):
         return judgment, None
     if not isinstance(judgment, BoundCheckJudgment) or not judgment.evidence_protocol["passed"]:
@@ -79,7 +86,10 @@ async def validate_check_scope(provider, judgment, answer: str, sources: list[di
         raise CheckProtocolError("范围核验前上游答案覆盖不完整")
     seen = set()
     reviews, reading_views, answer_projections = [], [], []
-    source_projection_cache = {}
+    # Reuse the caller's run-scoped cache when one is supplied; a bare call keeps
+    # the previous single-review lifetime.
+    if source_projection_cache is None:
+        source_projection_cache = {}
     for reference in references:
         focus = reference["answer_span_id"]
         edits = [literal_edit_view(registry[focus], q) for q in reference["literal_evidence"]]

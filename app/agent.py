@@ -488,12 +488,19 @@ class RAGAgent:
                         "evidence_assessment": state["grade"].model_dump(),
                     },
                 )
+                # Source-side projections depend only on the source text and one
+                # span, so they are reused across this run's regenerations.
+                # Answer-side and grounded-relation checks still run every round
+                # because the draft changed.
+                from app.projection_cache import run_cache
+
                 judgment, scope_review = await validate_check_scope(
                     self.provider,
                     judgment,
                     rendered,
                     sources,
                     state.get("standalone_query", state["query"]),
+                    source_projection_cache=run_cache(state.get("run_id") or state["query"]),
                 )
                 if scope_review is not None:
                     protocol["scope_review"] = scope_review
