@@ -4,6 +4,7 @@ from collections import OrderedDict
 
 from rank_bm25 import BM25Okapi
 
+from app.context_projection import child_bounds, context_allocation, context_window
 from app.models import Document, KnowledgeBase, ParentChunk
 from app.providers import ModelProvider, tokenize
 from app.schemas import Candidate, Citation, MetadataFilter, RetrievalConfig, RetrievalResult
@@ -187,18 +188,52 @@ class AdvancedRetrieverPipeline:
         }
         sources: list[Citation] = []
         used, seen = 0, set()
+        context_groups = []
         for c in winners:
             key = c.parent_id if config.parent_retrieval else c.id
             if key in seen or c.parent_id not in parents:
                 continue
             parent = parents[c.parent_id]
             text = parent.content if config.parent_retrieval else c.content
-            remaining = config.context_chars - used
-            if remaining <= 0 or len(sources) >= config.context_k:
-                break
-            text = text[:remaining]
+            group = (
+                [w for w in winners if w.parent_id == c.parent_id]
+                if config.parent_retrieval
+                else [c]
+            )
+            context_groups.append((c, parent, text, group))
             seen.add(key)
+            if len(context_groups) >= config.context_k:
+                break
+        projections = []
+        for index, (c, parent, text, group) in enumerate(context_groups):
+            remaining = config.context_chars - used
+            if remaining <= 0:
+                break
+            pending = context_groups[index:]
+            allocation = context_allocation(
+                remaining, [row[2] for row in pending], [row[3] for row in pending]
+            )
+            text, start, end, covered = context_window(text, group, allocation)
+            origin = (
+                (0, len(parent.content))
+                if config.parent_retrieval
+                else child_bounds(parent.content, c)
+            )
+            truncated = start != 0 or end != len(pending[0][2])
             used += len(text)
+            projections.append(
+                {
+                    "source_id": f"S{len(sources) + 1}",
+                    "parent_id": c.parent_id,
+                    "start": start,
+                    "end": end,
+                    "covered_child_ids": covered,
+                    "selected_child_ids": [w.id for w in group],
+                    "offset_unit": "parent Unicode codepoint"
+                    if config.parent_retrieval
+                    else "child Unicode codepoint",
+                }
+            )
             sources.append(
                 Citation(
                     source_id=f"S{len(sources) + 1}",
@@ -206,11 +241,13 @@ class AdvancedRetrieverPipeline:
                     parent_id=c.parent_id,
                     filename=document_map[c.doc_id].filename,
                     location=parent.metadata.get("location", "全文")
-                    + ("（人工修正）" if parent.edited else ""),
+                    + ("（人工修正）" if parent.edited else "")
+                    + ("（预算内原文片段）" if truncated else ""),
                     content=text,
-                    child_ids=[w.id for w in winners if w.parent_id == c.parent_id]
-                    if config.parent_retrieval
-                    else [c.id],
+                    child_ids=covered,
+                    parent_source_start=origin[0] + start if origin else None,
+                    parent_source_end=origin[0] + end if origin else None,
+                    context_truncated=truncated,
                     edited=parent.edited,
                     document_revision=document_map[c.doc_id].index_revision,
                 )
@@ -256,6 +293,9 @@ class AdvancedRetrieverPipeline:
                 "recall_ms": recall_elapsed,
                 "fusion_rerank_ms": ranking_elapsed - recall_elapsed,
                 "context_chars": sum(len(s.content) for s in sources),
+                "context_projection": [
+                    p for p in projections if p["source_id"] in {s.source_id for s in sources}
+                ],
                 "elapsed_ms": round((time.perf_counter() - started) * 1000),
             },
         )

@@ -439,10 +439,11 @@ class GradeSpanDecision(GradeDecision):
 class GradeAssessment(StrictModel):
     """Transport classification: the domain passed boolean is computed once."""
 
-    support: Literal["supported_answer", "supported_limitation", "insufficient"]
+    # Read facts before committing to the final classification on the wire.
+    reason: str = Field(max_length=1000)
     evidence: list[GradeEvidence] = Field(default_factory=list, max_length=20)
     answer_scope: str = Field("", max_length=2000)
-    reason: str = Field(max_length=1000)
+    support: Literal["supported_answer", "supported_limitation", "insufficient"]
 
     @model_validator(mode="after")
     def validate_domain_requirements(self):
@@ -532,6 +533,9 @@ class Citation(BaseModel):
     child_ids: list[str]
     edited: bool = False
     document_revision: int = 0
+    parent_source_start: int | None = None
+    parent_source_end: int | None = None
+    context_truncated: bool = False
 
 
 class RetrievalResult(BaseModel):
