@@ -1,3 +1,4 @@
+import hashlib
 import json
 import time
 from typing import Any, Literal, TypedDict
@@ -9,7 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from app.check_protocol import answer_citation_coverage, answer_year_binding, check_retry_feedback
 from app.check_scope import validate_check_scope
 from app.evidence_protocol import bind_decision, evidence_spans, prepare_citations
-from app.models import AgentStep, KnowledgeBase, PromptTemplate, ToolDefinition
+from app.models import AgentStep, Document, KnowledgeBase, PromptTemplate, ToolDefinition
 from app.providers import CheckProtocolError, GradeProtocolError, ModelProvider
 from app.retrieval import AdvancedRetrieverPipeline
 from app.schemas import (
@@ -58,6 +59,7 @@ class GraphState(TypedDict, total=False):
     check_protocol_retries: int
     generation_attempt: int
     retrieval: RetrievalResult
+    retrieval_reuse: dict[str, Any]
     grade: GradeDecision
     grade_binding: GradeBindingDecision | GradeAnswerBindingDecision
     check: Judgment
@@ -297,7 +299,66 @@ class RAGAgent:
             "hypothetical_document": decision.hypothetical_document if config.hyde else "",
         }
 
+    async def _retrieval_snapshot(self, state: GraphState) -> dict:
+        # The KB in state is the run's configuration snapshot, not a live row.
+        # Revalidate ownership and the full ready-document set even on hits:
+        # cached evidence must not hide deletion, reindexing or newly ready data.
+        kb = await KnowledgeBase.filter(id=state["kb"].id, owner_id=state["owner_id"]).first()
+        if kb is None:
+            raise ValueError("知识库不存在或无权访问")
+        documents = (
+            await Document.filter(owner_id=state["owner_id"], kb_id=kb.id, status="ready")
+            .order_by("id")
+            .values_list(
+                "id",
+                "index_revision",
+                "embedding_fingerprint",
+                "filename",
+                "file_type",
+                "tags",
+                "updated_at",
+            )
+        )
+        return {"revision": kb.revision, "documents": documents}
+
     async def retrieve(self, state: GraphState):
+        config = RetrievalConfig.model_validate(state["kb"].config)
+        snapshot = await self._retrieval_snapshot(state)
+        plan = {
+            "run_id": state["run_id"],
+            "owner_id": state["owner_id"],
+            "kb_id": state["kb"].id,
+            "kb_revision": state["kb"].revision,
+            "live_snapshot": snapshot,
+            "query": state.get("standalone_query", state["query"]),
+            "queries": state["queries"],
+            "hypothetical_document": state.get("hypothetical_document", "") if config.hyde else "",
+            "filters": state["filters"].model_dump(),
+            "config": config.model_dump(),
+            "embedding_fingerprint": self.provider.fingerprint,
+        }
+        signature = hashlib.sha256(
+            json.dumps(plan, sort_keys=True, ensure_ascii=False, default=str).encode()
+        ).hexdigest()
+        previous = state.get("retrieval_reuse", {})
+        if previous.get("run_id") != state["run_id"]:
+            previous = {}
+        hit = previous.get("signature") == signature and isinstance(
+            state.get("retrieval"), RetrievalResult
+        )
+        reuse = {
+            "run_id": state["run_id"],
+            "signature": signature,
+            "cache_hit": hit,
+            "cache_hits": previous.get("cache_hits", 0) + int(hit),
+            "retrieval_calls": previous.get("retrieval_calls", 0) + int(not hit),
+        }
+        if hit:
+            # Only the immediately preceding result lives in this graph state.
+            # Grade still runs independently with the original bounded retries;
+            # worker lease/cancellation and final publication checks are unchanged.
+            return {"retrieval": state["retrieval"].model_copy(deep=True), "retrieval_reuse": reuse}
+
         async def search_knowledge(query: str) -> dict:
             result = await self.retriever.retrieve(
                 owner_id=state["owner_id"],
@@ -316,7 +377,7 @@ class RAGAgent:
             args_schema=SearchArguments,
         )
         result = await tool.ainvoke({"query": state.get("standalone_query", state["query"])})
-        return {"retrieval": RetrievalResult.model_validate(result)}
+        return {"retrieval": RetrievalResult.model_validate(result), "retrieval_reuse": reuse}
 
     async def grade(self, state: GraphState):
         sources = [s.model_dump() for s in state["retrieval"].sources]
