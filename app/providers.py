@@ -106,6 +106,7 @@ class ModelProvider(Protocol):
     async def embed(self, texts: list[str], text_type: str = "document") -> list[list[float]]: ...
     async def rerank(self, query: str, documents: list[str]) -> list[tuple[int, float]]: ...
     async def structured(self, schema: type[T], task: str, payload: dict) -> T: ...
+    async def light_check(self, payload: dict) -> BaseModel: ...
     def stream_answer(
         self, query: str, sources: list[dict], feedback: str, prompt: str
     ) -> AsyncIterator[str]: ...
@@ -327,6 +328,38 @@ class DashScopeProvider:
                 # voice 的 opinion 填进 mode）；没有细节时退回通用指令。
                 specific = getattr(exc, "correction", "")
         raise last  # pragma: no cover - 循环内必然返回或抛出
+
+    async def light_check(self, payload: dict):
+        """Exactly one HTTP dispatch: no schema, transport or per-claim retry."""
+        from app.light_check import LIGHT_CHECK_INSTRUCTION, LightCheckDecision
+
+        body = {
+            "model": self.settings.generation_model,
+            "temperature": 0,
+            "enable_thinking": False,
+            "max_tokens": self.settings.model_max_output_tokens,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": LIGHT_CHECK_INSTRUCTION
+                    + json.dumps(LightCheckDecision.model_json_schema(), ensure_ascii=False),
+                },
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+        }
+        async with self.semaphore:
+            await self._reserve_dispatch(body)
+            try:
+                response = await self.client.post(self._chat_url(), json=body)
+            except httpx.TransportError as exc:
+                raise ProviderError("Light核验连接失败；不自动重发") from exc
+        if response.is_error:
+            raise ProviderError(f"Light核验 HTTP {response.status_code}；不自动重发")
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+            return LightCheckDecision.model_validate_json(content)
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise CheckProtocolError("Light核验未返回合法结构；不自动重发") from exc
 
     async def _structured_once(
         self, schema: type[T], task: str, payload: dict, correction: str = ""

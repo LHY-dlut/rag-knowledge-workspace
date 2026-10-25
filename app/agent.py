@@ -57,6 +57,8 @@ class GraphState(TypedDict, total=False):
     grade_retries: int
     check_retries: int
     check_protocol_retries: int
+    light_check_phase_calls: int
+    light_invalid_outputs: int
     generation_attempt: int
     retrieval: RetrievalResult
     retrieval_reuse: dict[str, Any]
@@ -122,7 +124,16 @@ async def validate_grade_support(
 
 
 class RAGAgent:
-    def __init__(self, provider: ModelProvider, retriever: AdvancedRetrieverPipeline):
+    def __init__(
+        self,
+        provider: ModelProvider,
+        retriever: AdvancedRetrieverPipeline,
+        *,
+        check_policy: Literal["strict", "light"] = "strict",
+    ):
+        if check_policy not in {"strict", "light"}:
+            raise ValueError("Unknown check policy")
+        self.check_policy = check_policy
         self.provider, self.retriever = provider, retriever
         graph = StateGraph(GraphState)
         for name in (
@@ -457,6 +468,11 @@ class RAGAgent:
     async def generate(self, state: GraphState):
         writer = get_stream_writer()
         attempt = state.get("generation_attempt", 0) + 1
+        light_calls = state.get("light_check_phase_calls", 0)
+        if self.check_policy == "light" and attempt > 1:
+            if attempt > 2 or light_calls >= 2:
+                raise ValueError("Light regeneration request budget exceeded")
+            light_calls += 1
         writer({"event": "draft_start", "data": {"attempt": attempt, "verified": False}})
         template = await PromptTemplate.get_or_none(owner_id=state["owner_id"], name="generation")
         parts = []
@@ -489,9 +505,16 @@ class RAGAgent:
                     "data": {"text": token, "attempt": attempt, "verified": False},
                 }
             )
-        return {"draft": "".join(parts), "generation_attempt": attempt}
+        result = {"draft": "".join(parts), "generation_attempt": attempt}
+        if self.check_policy == "light":
+            result["light_check_phase_calls"] = light_calls
+        return result
 
     async def check(self, state: GraphState):
+        if self.check_policy == "light":
+            from app.light_check import check_light
+
+            return await check_light(self.provider, state)
         sources = [s.model_dump() for s in state["retrieval"].sources]
         rendered, protocol = prepare_citations(state["draft"], sources)
         judgment = citation_check(state["draft"], sources)
