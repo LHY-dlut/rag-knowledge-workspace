@@ -18,7 +18,35 @@ const nodeLabels = {
   check: '答案核验', fallback: '拒答', artifact: '生成成果', artifact_review: '成果确认',
 }
 
-function stepNotes(output) {
+function retrievalHit(step) {
+  const live = step.output?.retrieval_reuse?.cache_hit
+  if (typeof live === 'boolean') return live
+  const saved = step.output_summary?.retrieval_reuse?.cache_hit
+  return typeof saved === 'boolean' ? saved : null
+}
+
+export function retrievalSummary(steps) {
+  const rounds = new Map()
+  for (const step of steps) {
+    if (step.node !== 'retrieve' || step.status !== 'completed') continue
+    // Replayed events share an ordinal. An incomplete copy must not erase a known result.
+    const key = step.ordinal ?? step
+    const hit = retrievalHit(step)
+    if (hit !== null || !rounds.has(key)) rounds.set(key, hit)
+  }
+  if (rounds.size < 2) return null
+  const known = [...rounds.values()].filter(hit => hit !== null)
+  const hits = known.filter(hit => hit).length
+  return {
+    rounds: rounds.size,
+    calls: known.length ? known.length - hits : null,
+    hits: known.length ? hits : null,
+    unknown: rounds.size - known.length,
+  }
+}
+
+function stepNotes(step) {
+  const output = step.output ?? step.output_summary ?? {}
   const lines = []
   const add = value => { if (typeof value === 'string' && value.trim()) lines.push(value) }
   if (output.worker) add(`交给 ${output.worker}`)
@@ -37,8 +65,8 @@ function stepNotes(output) {
     const count = Number.isFinite(retrieval.candidate_count) ? `候选 ${retrieval.candidate_count} 条 · ` : ''
     add(`${count}证据 ${retrieval.source_count} 条`)
   }
-  const hit = output.retrieval_reuse?.cache_hit
-  if (typeof hit === 'boolean') add(hit ? '缓存命中，复用上次检索' : '缓存未命中，执行检索')
+  const hit = retrievalHit(step)
+  if (hit !== null) add(hit ? '缓存命中，复用上次检索' : '缓存未命中，执行检索')
   const policy = output.grade_policy
   const decision = { direct: '原文直判', model: '模型判断', empty: '无可用证据' }[policy?.decision]
   if (policy?.decision) add(`判断策略 · ${decision ? decision + ' · ' : ''}${policy.decision}`)
@@ -60,7 +88,7 @@ export function traceRows(steps) {
   return steps.map((step, index) => ({
     step,
     label: nodeLabels[step.node] || step.node,
-    notes: stepNotes(step.output ?? step.output_summary ?? {}),
+    notes: stepNotes(step),
     percent: durations[index] === null ? null : longest ? durations[index] * 100 / longest : 0,
   }))
 }

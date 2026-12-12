@@ -1,12 +1,21 @@
 <script setup>
 import { computed } from 'vue'
-import { stepStatusText, traceRows } from './run_state.js'
+import { retrievalSummary, stepStatusText, traceRows } from './run_state.js'
 
 const props = defineProps({ steps: { type: Array, required: true }, compact: Boolean })
 const rows = computed(() => traceRows(props.steps))
+const retrieval = computed(() => retrievalSummary(props.steps))
 </script>
 
 <template>
+  <div v-if="retrieval" class="retrieval-summary">
+    <dl aria-label="已完成的检索">
+      <div><dt>检索轮次</dt><dd>{{ retrieval.rounds }} 轮</dd></div>
+      <div><dt>检索器调用</dt><dd>{{ retrieval.calls === null ? '—' : retrieval.calls + ' 次' }}</dd></div>
+      <div><dt>结果复用</dt><dd>{{ retrieval.hits === null ? '—' : retrieval.hits + ' 次' }}</dd></div>
+    </dl>
+    <p v-if="retrieval.unknown">其中 {{ retrieval.unknown }} 轮未记录调用与复用情况</p>
+  </div>
   <ol class="trace-list" :class="{ compact }">
     <li v-for="{ step, label, notes, percent } in rows" :key="step.ordinal">
       <div class="step">
@@ -28,6 +37,11 @@ const rows = computed(() => traceRows(props.steps))
 </template>
 
 <style scoped>
+.retrieval-summary{margin:8px 0;padding:10px 0;background:#f3f8f5;border-radius:8px;text-align:center;color:#516a60;font-size:12px}
+dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0}
+dl div+div{border-left:1px solid #d3e6dc}
+dd{margin:4px 0 0;font-weight:600;color:#315d50;font-size:15px}
+.retrieval-summary p{margin:6px 8px 0}
 .trace-list{list-style:none;margin:0;padding:0;font-size:13px;overflow-wrap:anywhere}
 li{padding:14px 0;border-bottom:1px solid #e7ece3}
 .step{flex-wrap:wrap;gap:5px;margin:0 0 6px;color:#315d50;font-size:inherit}

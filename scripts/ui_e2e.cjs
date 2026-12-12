@@ -103,11 +103,18 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
       if (route.request().method() !== 'POST') return route.continue();
       await route.fulfill({ json: { data: { status: 'partial_missing', metrics: {
         context_recall: null, context_precision: null, faithfulness: null, answer_relevancy: null },
-        results: [{ question: 'Judge 故障样本', status: 'missing', metrics: { context_recall: null, faithfulness: null } }] } } });
+        decision_counts: { matched: 0, mismatched: 0, protocol_errors: 1, unscored: 1 },
+        results: [
+          { question: 'Judge 故障样本', status: 'missing', metrics: { context_recall: null, faithfulness: null } },
+          { question: '引用缺失样本', status: 'passed', answerable: false, decision_correct: null,
+            decision_error: 'citation_invalid', metrics: { rejected: true } }
+        ] } } });
     });
     await page.getByRole('button', { name: '运行评测', exact: true }).click();
     await page.getByText('部分评测或 Judge 失败，缺失指标不计入均值。').waitFor();
     await page.getByText('Judge 故障样本', { exact: true }).waitFor();
+    await page.getByText(/技术拒答 1 题/).waitFor();
+    await page.getByText(/应拒答 \/ 技术拒答 · 引用缺失、格式或编号无效，未判定/).waitFor();
     await page.screenshot({ path: path.join(output, 'ui_missing_judge.png'), fullPage: true });
     await page.unroute('**/api/evaluations');
 
@@ -185,6 +192,21 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
       await page.locator('.trace-list').getByText(/原文直判/).first().waitFor();
       await page.locator('.trace-list').getByText(/标签 · 产品/).first().waitFor();
       extra.push('structured_filter_scope', 'adaptive_grade_with_citations');
+      // A new question with no matching evidence exercises the bounded retry loop.
+      await page.getByRole('button', { name: '发送 ↗', exact: true }).waitFor();
+      await page.getByRole('button', { name: '新对话', exact: true }).click();
+      await page.locator('.chat-panel textarea').fill('木星大气的甲烷含量是多少？');
+      await page.getByRole('button', { name: '发送 ↗', exact: true }).click();
+      const stats = page.locator('.chat-inspector .retrieval-summary dd');
+      await page.locator('.message.assistant .answer-text').filter({ hasText: '暂无足够依据' }).waitFor({ timeout: T });
+      assert.deepEqual(await stats.allTextContents(), ['4 轮', '1 次', '3 次']);
+      await page.locator('.chat-inspector .retrieval-summary').screenshot({
+        path: path.join(output, 'ui_retrieval_reuse.png')
+      });
+      await page.getByRole('button', { name: '查看完整记录', exact: true }).click();
+      await page.locator('.el-drawer .retrieval-summary').waitFor();
+      assert.deepEqual(await page.locator('.el-drawer .retrieval-summary dd').allTextContents(), ['4 轮', '1 次', '3 次']);
+      extra.push('retrieval_reuse_live_and_history');
     }
     assert.deepEqual(errors, []);
     const result = { passed: true, checks: ['registration', 'knowledge_base', 'sample_upload',
@@ -192,9 +214,10 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
       'supervisor_trace', 'review_after_refresh', 'feedback_regression', ...extra,
       'three_strategy_comparison', 'document_generated_dataset', 'application_creation_and_chat',
       'feedback_and_manual_dataset', 'model_connectivity_test', 'replacement_file_and_new_revision',
-      'refresh_login_and_history', 'explicit_cancel_and_draft_cleanup', 'refresh_active_run_recovery', 'mocked_missing_judge_values_render'],
+      'refresh_login_and_history', 'explicit_cancel_and_draft_cleanup', 'refresh_active_run_recovery', 'mocked_missing_judge_values_render', 'mocked_protocol_error_render'],
       page_errors: errors, screenshots: ['ui_documents.png', 'ui_chat.png', 'ui_trace.png', 'ui_review.png', 'ui_retrieval.png', 'ui_evaluation.png',
-        'ui_comparison.png', 'ui_applications.png', 'ui_feedback.png', 'ui_replacement.png', 'ui_recovery.png', 'ui_missing_judge.png'], mocked_checks: ['mocked_missing_judge_values_render'] };
+        ...(extra.includes('retrieval_reuse_live_and_history') ? ['ui_retrieval_reuse.png'] : []),
+        'ui_comparison.png', 'ui_applications.png', 'ui_feedback.png', 'ui_replacement.png', 'ui_recovery.png', 'ui_missing_judge.png'], mocked_checks: ['mocked_missing_judge_values_render', 'mocked_protocol_error_render'] };
     fs.writeFileSync(path.resolve(path.join(output, 'ui_e2e.json')), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result, null, 2));
   } finally {
