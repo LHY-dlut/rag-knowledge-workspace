@@ -556,6 +556,10 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
 <section v-if="evaluation" ref="evaluationPanel" class="panel result-panel">
   <h3>质量指标</h3>
   <p v-if="regression" class="filter-help">反馈回归 · {{ regression.name }} · {{ regression.cases.length }} 条</p>
+  <p v-if="evaluation.decision_counts" class="filter-help">
+    作答判断 · 符合 {{ evaluation.decision_counts.matched }} 题 · 不符 {{ evaluation.decision_counts.mismatched }} 题
+    · 技术拒答 {{ evaluation.decision_counts.protocol_errors }} 题 · 其他未判定 {{ evaluation.decision_counts.unscored }} 题
+  </p>
   <p class="muted">作答判断仅检查是否按预期作答或拒答。答案内容请结合引用和质量指标核对。</p>
   <p class="muted">Faithfulness 和 Answer Relevancy 只评分发布答案，拒答单列。上下文指标独立评分；缺失不作为零分。</p>
   <p v-if="evaluation.status === 'partial_missing'" class="muted">部分评测或 Judge 失败，缺失指标不计入均值。</p>
@@ -565,7 +569,7 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
     <el-table-column prop="question" label="问题" min-width="220"/>
     <el-table-column prop="answer" label="回答" min-width="260" show-overflow-tooltip/>
     <el-table-column label="预期 / 实际作答" min-width="215">
-      <template #default="{ row }"><span :class="{ 'decision-miss': row.decision_correct === false }">{{ decisionText(row) }}</span></template>
+      <template #default="{ row }"><span :class="{ 'decision-miss': row.decision_correct === false || row.decision_error }">{{ decisionText(row) }}</span></template>
     </el-table-column>
     <el-table-column v-for="[key, label] in qualityMetrics" :key="key" :label="label" min-width="150"><template #default="{ row }">{{ qualityText(row, key) }}</template></el-table-column>
   </el-table>

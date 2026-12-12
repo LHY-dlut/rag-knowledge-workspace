@@ -10,5 +10,11 @@
     "reference_answer": "每晚500元。",
     "reference_facts": ["住宿报销上限为每晚500元"],
     "relevant_document_ids": []
+  },
+  {
+    "question": "逾期会扣多少钱？",
+    "reference_answer": "差旅制度只规定了提交期限，未说明逾期罚款金额。",
+    "reference_facts": [],
+    "answerable": false
   }
 ]

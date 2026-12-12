@@ -36,6 +36,36 @@ def context_average_precision(source_ids: list[str], relevant_ids: set[str]) -> 
     return mean(precisions) if precisions else 0.0
 
 
+def decision_error(state: GraphState) -> str | None:
+    """Classify only the final attempt. A recovered protocol retry is not a failure."""
+    if not state.get("rejected"):
+        return None
+    grade = state.get("grade_protocol") or {}
+    if "grade_response_schema_invalid" in grade.get("failure_types", []):
+        return "grade_response_invalid"
+    if grade.get("retry_feedback", {}).get("invalid_evidence"):
+        return "grade_evidence_invalid"
+
+    audit = state.get("citation_protocol") or {}
+    if audit.get("check_response", {}).get("failure_type") == "check_response_schema_invalid":
+        return "check_response_invalid"
+    if audit.get("invalid_output"):
+        return "light_response_invalid"
+    if {
+        "citation_format_invalid",
+        "citation_id_unknown",
+        "check_claim_citation_missing",
+    }.intersection(audit.get("failure_types", [])):
+        return "citation_invalid"
+    # Strict keeps this on the bound judgment, Light stores it in the citation audit.
+    evidence = audit.get("evidence_protocol") or getattr(
+        state.get("check"), "evidence_protocol", {}
+    )
+    if evidence.get("passed") is False:
+        return "check_evidence_invalid"
+    return None
+
+
 async def run_evaluation(
     owner_id: str,
     kb: KnowledgeBase,
@@ -61,6 +91,9 @@ async def run_evaluation(
     for case in cases:
         started = time.perf_counter()
         graph_elapsed_ms, judge_started, state = None, None, None
+        stage = "graph"
+        judge_elapsed_ms = None
+        protocol_error = None
         run = await AgentRun.create(
             owner_id=owner_id,
             kb_id=kb.id,
@@ -83,6 +116,8 @@ async def run_evaluation(
         try:
             state = await agent.graph.ainvoke(initial, config={"recursion_limit": 64})
             graph_elapsed_ms = round((time.perf_counter() - started) * 1000)
+            protocol_error = decision_error(state)
+            stage = "judge"
             sources = (
                 [s.model_dump() for s in state.get("retrieval", {}).sources]
                 if state.get("retrieval")
@@ -193,7 +228,10 @@ async def run_evaluation(
             result = {
                 "question": case.question,
                 "answerable": case.answerable,
-                "decision_correct": case.answerable != state["rejected"],
+                "decision_correct": None
+                if protocol_error
+                else case.answerable != state["rejected"],
+                "decision_error": protocol_error,
                 "history": [message.model_dump() for message in case.history],
                 "answer": answer,
                 "sources": sources,
@@ -215,7 +253,7 @@ async def run_evaluation(
                 if state.get("retrieval")
                 else {},
             }
-            results.append(result)
+            stage = "storage"
             await AgentRun.filter(id=run.id).update(
                 status="completed",
                 answer=answer,
@@ -224,7 +262,10 @@ async def run_evaluation(
                 check_retries=state.get("check_retries", 0),
                 elapsed_ms=metrics["elapsed_ms"],
             )
-            await EvaluationRun.filter(id=evaluation.id).update(results=results)
+            # Commit to the in-memory list only after both writes succeed. Otherwise
+            # the missing-result handler would append a second row for this run.
+            await EvaluationRun.filter(id=evaluation.id).update(results=[*results, result])
+            results.append(result)
         except Exception as exc:
             # Missing or failed judgments are missing values, never invented scores.
             missing = dict.fromkeys(
@@ -249,17 +290,20 @@ async def run_evaluation(
                     "question": case.question,
                     "answerable": case.answerable,
                     "decision_correct": None,
+                    "decision_error": protocol_error,
                     "status": "missing",
                     "error_type": type(exc).__name__,
                     "metrics": missing,
                     "run_id": run.id,
                     "config": kb.config,
                     "mode": mode,
-                    "error_stage": "judge" if state is not None else "graph",
+                    "error_stage": stage,
                     "graph_elapsed_ms": graph_elapsed_ms,
-                    "judge_elapsed_ms": round((time.perf_counter() - judge_started) * 1000)
-                    if judge_started is not None
-                    else None,
+                    "judge_elapsed_ms": (
+                        round((time.perf_counter() - judge_started) * 1000)
+                        if judge_elapsed_ms is None and judge_started is not None
+                        else judge_elapsed_ms
+                    ),
                     **(
                         {
                             "answer": state["answer"],
@@ -273,7 +317,10 @@ async def run_evaluation(
                 }
             )
             await AgentRun.filter(id=run.id).update(
-                status="failed", error="评测执行或 Judge 失败，指标缺失"
+                status="failed",
+                error="评测结果保存失败"
+                if stage == "storage"
+                else "评测执行或 Judge 失败，指标缺失",
             )
             await EvaluationRun.filter(id=evaluation.id).update(results=results)
         except BaseException:

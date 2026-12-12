@@ -63,7 +63,19 @@ def summarize_results(results):
         if isinstance(r.get("metrics", {}).get("rejected"), bool)
     ]
     aggregate["refusal_rate"] = sum(decisions) / len(decisions) if decisions else None
+    # Refusal rate describes what was returned. Assessing whether to refuse needs a
+    # valid final check. Keep old or missing labels out of both match counts.
+    errors = sum(bool(row.get("decision_error")) for row in results)
+    judged = [row.get("decision_correct") for row in results if not row.get("decision_error")]
+    matched = sum(value is True for value in judged)
+    mismatched = sum(value is False for value in judged)
     return {
+        "decision_counts": {
+            "matched": matched,
+            "mismatched": mismatched,
+            "protocol_errors": errors,
+            "unscored": len(judged) - matched - mismatched,
+        },
         "metrics": aggregate,
         "metric_counts": counts,
         "metric_protocol_version": PROTOCOL_VERSION,
