@@ -74,4 +74,4 @@ npm run build
 
 [端到端用例](../tests/test_supervisor_flow.py)覆盖受限检索、冲突证据回退、MCP 工具、并发确认、来源更新和拒答回归。MCP 测试实际启动本地子进程，Langfuse 测试使用模拟 HTTP 接收端。运行双库用例需要单独配置空的测试库。
 
-浏览器脚本为 [scripts/ui_e2e.cjs](../scripts/ui_e2e.cjs)。它会创建测试账号并上传合成资料，只应在独立演示环境运行。设置 `UI_OFFLINE_EXTRAS=1` 可额外验证标签筛选和原文直判。
+浏览器脚本为 [scripts/ui_e2e.cjs](../scripts/ui_e2e.cjs)。它会创建测试账号并上传合成资料，只应在独立演示环境运行。设置 `UI_OFFLINE_EXTRAS=1` 可额外验证标签筛选、原文直判、检索复用、移动端导航、切库和退出时的草稿隔离。

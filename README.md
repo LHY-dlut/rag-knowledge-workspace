@@ -1,14 +1,16 @@
-# 知序 · 文档问答工作台
+# 墨索 · InkSeek
 
-知序是一个基于 LangGraph 的 Agentic RAG 文档问答工作台。上传 PDF、DOCX、XLSX、Markdown 或纯文本后，就可以提问并按引用核对原文。右侧的执行记录会显示每轮检索、重试和拒答的原因。
+墨索是一款基于 LangGraph 的文档问答工作台。上传 PDF、DOCX、XLSX、Markdown 或纯文本，提问后点回答里的 `[S1]` 就能展开原文。遇到拒答时，可以在执行记录里查看检索到了什么、为什么重试、哪些证据还不够。
 
 [快速启动](#快速启动) · [检索与核验](docs/architecture.md) · [运行配置](docs/workflow.md) · [评测结果](docs/evaluation.md) · [部署与备份](docs/operations.md)
 
-![知序问答页。左侧是带原文引用的回答和待确认的报告，右侧显示每一步的判断和耗时](docs/images/answer-review.png)
+![墨索问答页。点击引用可对照高亮原文，核对后确认保存报告。右侧显示执行步骤与耗时](docs/images/answer-review.png)
+
+*本地演示使用词法匹配，截图中的节点耗时不代表真实模型性能。* [查看登录页](docs/images/login.png)
 
 ## 四轮检索，为什么只调用一次检索器？
 
-同一次问答里，模型可能需要重新判断已有证据。知序会先检查查询、筛选条件、检索参数和文档版本。条件没变就复用上一轮结果，问题被改写或资料更新后再检索。
+同一次问答里，模型可能需要重新判断已有证据。墨索会先检查查询、筛选条件、检索参数和文档版本。条件没变就复用上一轮结果，问题被改写或资料更新后再检索。
 
 | 场景 | 观察结果 |
 |---|---|
@@ -25,13 +27,13 @@
 python -X utf8 scripts/setup_env.py --mode production
 ```
 
-首次使用，在 `.env` 中把 `ENABLE_REGISTRATION` 改为 `true`，然后启动服务。
+**已有部署请沿用最初的 Compose 项目名和数据卷**，下例的 `inkseek` 适用于新安装。首次使用，在 `.env` 中把 `ENABLE_REGISTRATION` 改为 `true`，然后启动服务。
 
 ```bash
-docker compose -p zhixu up --build -d
+docker compose -p inkseek up --build -d
 ```
 
-打开 [127.0.0.1:8080](http://127.0.0.1:8080)，注册账号并创建知识库。注册完成后将开关改回 `false`，执行 `docker compose -p zhixu up -d` 使配置生效。
+打开 [127.0.0.1:8080](http://127.0.0.1:8080)，注册账号并创建知识库。注册完成后将开关改回 `false`，执行 `docker compose -p inkseek up -d` 使配置生效。
 
 默认使用 MySQL 和 PostgreSQL / pgvector，模型采用本地词法模拟，无需 API Key。也可以[用 SQLite 在本机演示](docs/workflow.md#不用-docker-的本地演示)。评估语义检索和回答质量时，请先[配置真实模型](docs/workflow.md)。
 
@@ -39,7 +41,7 @@ docker compose -p zhixu up --build -d
 
 在「文档与片段」点「载入示例」，等[差旅制度](examples/差旅与休假制度.md)显示 `ready`，再进入「知识问答」。
 
-1. 问 **出差报销申请需要几天内提交？** 点开回答下方的引用，核对原文中的“7天内”。
+1. 问 **出差报销申请需要几天内提交？** 点击回答里的 `[S1]`，核对原文中的“7天内”。回答逐字摘录原文时会高亮对应句子，改写后的回答可以展开整段原文核对。
 2. 再问 **逾期会扣多少钱？** 这份制度没有规定罚款金额。查看执行记录，检查系统有没有把其他条款里的金额用错地方。
 3. 选「引用报告」重新提问。核对答案和引用后再确认保存。如果发现回答有误，点「没有帮助」，到「对话反馈」订正，再用同一道题做回归。
 
