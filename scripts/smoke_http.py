@@ -93,7 +93,9 @@ async def main(url: str, report: Path):
             "/api/evaluations",
             json={
                 "kb_id": kb["id"],
-                "cases": json.loads(Path("examples/evaluation_cases.json").read_text()),
+                "cases": json.loads(
+                    Path("examples/evaluation_cases.json").read_text(encoding="utf-8")
+                ),
             },
         )
         result = {

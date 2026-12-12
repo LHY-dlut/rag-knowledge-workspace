@@ -13,6 +13,7 @@ import httpx
 def main():
     started_at = datetime.now(UTC).isoformat()
     out = Path("artifacts/acceptance_round2/production_http.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
     result = {
         "transport": "real TCP via production Nginx",
         "backend": "MySQL + PostgreSQL/pgvector",

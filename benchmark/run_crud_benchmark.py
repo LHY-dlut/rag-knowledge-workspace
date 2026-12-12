@@ -1,32 +1,7 @@
-"""CRUD-RAG 公开基准 · 三档策略对比执行器（真实百炼模型）。
-
-协议依据：evaluation/public_benchmarks_20261002/PROTOCOL.md 与 prepared_v2/protocol.json。
-只读冻结数据；通过平台 HTTP API 驱动隔离评测实例；所有模型调用经过平台，
-Judge 指标由平台四项质量评测计算，逐题证据与缺失原因随结果落库并导出。
-
-流程：
-  1. 校验人工确认文件（human_review_confirmed_v1.json）覆盖 CRUD 验收题
-  2. 注册/登录 → 创建隔离评测知识库
-  3. 上传 crud_ingestion_allowlist 的 314 份语料 → 等待 ready → 冻结快照
-  4. 原子事实：由真实模型把官方答案分解为原子事实（温度 0），
-     逐条验证可在官方证据原文中逐字定位；验证失败的事实剔除并记录
-  5. 证据区间绑定：通过 PostgreSQL 容器查询真实子块，把人工确认的
-     (document_id, start, end, quote) 绑定到实际 chunk_vector.id，校验覆盖与文本
-  6. 三档策略（dense/hybrid/full，protocol.json fair_retrieval_configs）：
-     逐档 PUT 知识库配置 → 分批 POST /api/evaluations（防 300s 超时）→ 汇总
-  7. 导出 report JSON/MD：四指标、拒答率、辅助 P/R/F1、缺失清单、耗时、索引快照
-
-用法（用复现工程 venv 的 python）：
-  python bench_runner/run_crud_benchmark.py \
-    --api-base http://127.0.0.1:18786 \
-    --username bench_admin --password <pw> \
-    --review-file prepared_v2/human_review_confirmed_v1.json \
-    --credentials-csv <百炼凭据csv> \
-    --pg-container <compose项目名>-postgres-1 \
-    --out-dir bench_runner/out
-"""
+"""校验 CRUD-RAG 人工标注、导入语料或比较检索策略。正式评测会调用模型。"""
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -46,13 +21,8 @@ except ImportError:
     HAS_HTTPX = False
 
 BASE = Path(__file__).resolve().parents[1]
-# 公开评测数据（CRUD 官方语料许可不明）不随源码分发；
-# 通过环境变量指向本机 prepared_v2 冻结目录。
 PREPARED = Path(os.environ.get("BENCH_PREPARED_DIR", BASE / "prepared_v2"))
-ALLOWLIST = BASE / "artifacts" / "crud_ingestion_allowlist.json"
-PROTOCOL = json.loads((PREPARED / "protocol.json").read_text(encoding="utf-8"))
-
-CRUD_SPLIT_TEST = {"crud-questanswer_1doc", "crud-questanswer_2doc", "crud-questanswer_3doc"}
+ALLOWLIST = PREPARED / "crud_ingestion_allowlist.json"
 
 
 class Api:
@@ -76,8 +46,7 @@ class Api:
 
     def upload(self, path: str, filepath: Path, tags: str = "", timeout: int = 300):
         if HAS_HTTPX:
-            # trust_env=False：httpx 默认会读 Windows 注册表系统代理并代理 127.0.0.1，
-            # 而本地代理（Clash 等）无法回环转发，导致 502；回环流量必须直连。
+            # 直接连接评测服务，避免系统代理转发回环流量。
             with httpx.Client(base_url=self.base, timeout=timeout, trust_env=False) as client:
                 resp = client.post(
                     path,
@@ -117,10 +86,13 @@ def load_review(path: Path) -> dict:
     cases = {c["case_id"]: c for c in review["cases"]}
     crud = json.loads((PREPARED / "crud" / "cases.json").read_text(encoding="utf-8"))
     test_ids = {c["case_id"] for c in crud if c["split"] == "test"}
-    missing = sorted(t for t in test_ids if cases.get(t, {}).get("review_status") == "pending")
+    if not test_ids:
+        raise SystemExit("crud/cases.json 中没有 test 样本")
     noev = sorted(t for t in test_ids if cases.get(t, {}).get("review_status") == "noev")
     flagged = sorted(t for t in test_ids if cases.get(t, {}).get("review_status") == "flag")
     done = sorted(t for t in test_ids if cases.get(t, {}).get("review_status") == "done")
+    # Both offline and paid runs require a known status for every test question.
+    missing = sorted(test_ids.difference(done, flagged, noev))
     for t in done:
         rec = cases[t]
         if not rec.get("confirmed_answer") or not rec.get("confirmed_evidence_spans"):
@@ -151,12 +123,21 @@ def load_review(path: Path) -> dict:
 
 
 def fetch_allowlist() -> list[dict]:
-    return json.loads(ALLOWLIST.read_text(encoding="utf-8"))["documents"]
+    if not ALLOWLIST.is_file():
+        raise SystemExit(f"数据目录缺少入库清单 {ALLOWLIST}")
+    documents = json.loads(ALLOWLIST.read_text(encoding="utf-8"))["documents"]
+    if not documents:
+        raise SystemExit("入库清单为空")
+    for doc in documents:
+        source = (PREPARED / doc["path"]).resolve()
+        if not source.is_relative_to(PREPARED.resolve()) or not source.is_file():
+            raise SystemExit("请确认清单中的语料文件存在且位于指定数据目录内")
+        doc["path"] = str(source)
+    return documents
 
 
 def _direct_opener():
-    """百炼为国内接口，显式禁用系统代理：宿主若配置了本地代理（Clash 等），
-    urllib 默认走代理，代理不可用时会连接被拒（WinError 10061）。"""
+    """直接连接事实分解服务。"""
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -217,12 +198,8 @@ def verify_fact(fact: str, evidence_texts: list[str], answer: str) -> bool:
     return False
 
 
-PG_USER = os.environ.get("BENCH_PG_USER", "rag")
-PG_DB = os.environ.get("BENCH_PG_DB", "rag_vectors")
-
-
 def run_sql_in_container(container: str, sql: str) -> str:
-    """在 PG 容器内执行只读 SQL；凭据来自容器自身环境，不在命令行出现密码。"""
+    """在 PostgreSQL 容器内使用容器环境变量执行只读查询。"""
     import subprocess
 
     proc = subprocess.run(
@@ -329,8 +306,7 @@ def wait_ready(
     raise SystemExit("等待文档 ready 超时")
 
 
-def put_config(api: Api, kb_id: str, strategy: str) -> None:
-    cfg = dict(PROTOCOL["fair_retrieval_configs"][strategy])
+def put_config(api: Api, kb_id: str, strategy: str, cfg: dict) -> None:
     resp = api.req("PUT", f"/api/knowledge-bases/{kb_id}/config", cfg)
     log(
         f"  策略 {strategy} 配置已生效: {json.dumps({k: resp['data'][k] for k in ('hybrid', 'rerank')}, ensure_ascii=False)}"
@@ -384,12 +360,13 @@ def run_strategy(
     api: Api,
     kb_id: str,
     strategy: str,
+    config: dict,
     cases: list[dict],
     batch: int,
     parallel: int,
     child_labels: str = "omit",
 ) -> list[dict]:
-    put_config(api, kb_id, strategy)
+    put_config(api, kb_id, strategy, config)
     batches = [cases[i : i + batch] for i in range(0, len(cases), batch)]
     log(f"  策略 {strategy}: {len(cases)} 题 / {len(batches)} 批（批={batch}，并行={parallel}）")
     results: list[dict] = []
@@ -439,31 +416,35 @@ def aggregate(results: list[dict]) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--api-base", required=True)
-    parser.add_argument("--username", required=True)
-    parser.add_argument("--password", required=True)
-    parser.add_argument("--review-file", type=Path, help="人工确认文件；--ingest-only 时可省略")
-    parser.add_argument("--credentials-csv", type=Path, required=True)
-    parser.add_argument("--pg-container", default="zhixu-rag-v81-postgres-1")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--api-base", help="平台地址，离线校验时可省略")
+    parser.add_argument("--username", help="评测账号，离线校验时可省略")
+    parser.add_argument("--password", help="评测账号密码，也可设置 BENCH_PASSWORD")
+    parser.add_argument("--review-file", type=Path, help="人工确认文件，仅入库时可省略")
+    parser.add_argument("--credentials-csv", type=Path, help="正式评测时用于事实分解的百炼配置")
+    parser.add_argument("--pg-container", help="正式评测时读取子块的 PostgreSQL 容器名或 ID")
     parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent / "out")
     parser.add_argument("--strategies", default="dense,hybrid,full")
     parser.add_argument(
-        "--parallel", type=int, default=4, help="并行批次数；受平台 MODEL_CONCURRENCY 约束"
+        "--parallel", type=int, default=4, help="并行批次数，受平台 MODEL_CONCURRENCY 约束"
     )
     parser.add_argument(
         "--batch-size",
         type=int,
         default=1,
-        help="每批题数；服务端单请求 300s 超时、单题约 100s，默认 1 最稳，失败仅损失该题",
+        help="每批题数，默认 1。平台单次请求超时为 300 秒",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check-only", action="store_true", help="只校验人工确认文件，不调用任何服务"
+    )
+    mode.add_argument(
+        "--ingest-only", action="store_true", help="仅导入文档并记录索引快照，输出知识库 ID"
     )
     parser.add_argument(
         "--allow-excluded",
         action="store_true",
-        help="确认排除被标记为 noev 的验收题（需在报告中如实记录）",
+        help="允许排除无证据题。若同时存在存疑题，会使用其修正答案",
     )
     parser.add_argument(
         "--include-flagged",
@@ -474,21 +455,15 @@ def main() -> None:
         "--child-labels",
         choices=["human", "omit"],
         default="omit",
-        help="human：向平台提交人工子块标注（需真实人工核验）；omit：不提交，辅助 P/R/F1 记为缺失（默认）",
+        help="默认 omit 不提交子块标注。仅当标注已由人工核验时可选择 human",
     )
     parser.add_argument("--kb-id", help="复用已入库的评测知识库（跳过上传，校验 ready 后直接评测）")
-    parser.add_argument(
-        "--ingest-only", action="store_true", help="只完成入库与索引冻结后退出，输出知识库 ID"
-    )
     args = parser.parse_args()
 
-    # --ingest-only 只做入库与冻结，不依赖人工核对进度
-    review = None
-    if args.review_file and args.review_file.exists():
-        review = load_review(args.review_file)
     if not args.ingest_only:
-        if review is None:
-            raise SystemExit("正式评测需要 --review-file 指向人工确认文件")
+        if not args.review_file or not args.review_file.is_file():
+            parser.error("请通过 --review-file 指定人工确认文件")
+        review = load_review(args.review_file)
         log(
             f"人工确认: done={len(review['done'])} noev={len(review['noev'])} "
             f"flag={len(review['flagged'])} 未完成={len(review['missing'])}"
@@ -501,31 +476,36 @@ def main() -> None:
             for t in review["flagged"]:
                 print("  存疑  :", t)
             ok = not review["missing"] and not review["noev"] and not review["flagged"]
-            print("校验结论:", "可以运行正式评测" if ok else "需先解决上述条目")
+            print("人工确认文件校验通过" if ok else "需先解决上述条目")
             sys.exit(0 if ok else 1)
         if review["missing"]:
-            raise SystemExit("存在未完成核对的验收题，先完成核对再运行")
+            raise SystemExit("请先完成所有测试题的核对")
         if review["flagged"] and not (args.allow_excluded or args.include_flagged):
-            print("以下验收题被标记为存疑，默认既不排除也不用：")
+            print("以下测试题被标记为存疑")
             for t in review["flagged"]:
                 print("  flag  :", t)
-            raise SystemExit(
-                "请传 --include-flagged（用其修正答案纳入）或 --allow-excluded（排除）"
-            )
+            raise SystemExit("请先核对存疑题，或传 --include-flagged 纳入修正答案")
         if review["noev"] and not args.allow_excluded:
-            print("以下验收题被标记为无证据：")
+            print("以下测试题被标记为无证据")
             for t in review["noev"]:
                 print("  noev  :", t)
             raise SystemExit("请确认后传 --allow-excluded 排除")
 
-    creds = {
-        row[0]: row[1]
-        for row in __import__("csv").reader(
-            args.credentials_csv.read_text(encoding="utf-8-sig").splitlines()
-        )
-        if len(row) >= 2
-    }
-    api_key, chat_base = creds["apiKey"], creds["openAiCompatible"]
+    args.password = args.password or os.environ.get("BENCH_PASSWORD")
+    if not args.api_base or not args.username or not args.password:
+        parser.error("需要 --api-base、--username 和 BENCH_PASSWORD 或 --password")
+    if not args.ingest_only and (not args.credentials_csv or not args.pg_container):
+        parser.error("正式评测需要 --credentials-csv 和 --pg-container")
+    allow = fetch_allowlist()
+    if not args.ingest_only:
+        protocol_path = PREPARED / "protocol.json"
+        configs = json.loads(protocol_path.read_text(encoding="utf-8"))["fair_retrieval_configs"]
+        strategies = [s.strip() for s in args.strategies.split(",")]
+        if any(s not in configs for s in strategies):
+            parser.error("请在 protocol.json 中为所选策略设置 fair_retrieval_configs")
+        with args.credentials_csv.open(encoding="utf-8-sig", newline="") as credentials:
+            creds = {row[0]: row[1] for row in csv.reader(credentials) if len(row) >= 2}
+        api_key, chat_base = creds["apiKey"], creds["openAiCompatible"]
 
     api = Api(args.api_base)
     try:
@@ -543,7 +523,6 @@ def main() -> None:
         )["data"]["access_token"]
         log("注册并登录成功")
     api = Api(args.api_base, token)
-    allow = fetch_allowlist()
     if args.kb_id:
         kb_id = args.kb_id
         log(f"复用知识库 {kb_id}")
@@ -708,28 +687,30 @@ def main() -> None:
 
     # 6. 三档策略评测
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    strategies = [s.strip() for s in args.strategies.split(",")]
     all_results: dict[str, list[dict]] = {}
     for strategy in strategies:
         log(f"=== 策略 {strategy} ===")
         all_results[strategy] = run_strategy(
-            api, kb_id, strategy, cases, args.batch_size, args.parallel, args.child_labels
+            api,
+            kb_id,
+            strategy,
+            configs[strategy],
+            cases,
+            args.batch_size,
+            args.parallel,
+            args.child_labels,
         )
 
     # 7. 汇总与导出
     report = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "protocol": "evaluation/public_benchmarks_20261002/PROTOCOL.md",
-        "platform": {
-            "image": "zhixu-rag-api:1.81",
-            "patch": "评测接口新增可选 mode 字段（默认 agent 保持原行为），协议要求三档统一 mode=rag 隔离检索策略差异",
-            "model_concurrency": 4,
-            "daily_dispatch_limit": 3000,
-        },
+        "protocol": protocol_path.name,
+        "platform": {"mode": "rag"},
         "run_config": {
             "batch_size": args.batch_size,
             "parallel": args.parallel,
             "strategies": strategies,
+            "fair_retrieval_configs": {s: configs[s] for s in strategies},
         },
         "review_file_sha256": hashlib.sha256(args.review_file.read_bytes()).hexdigest(),
         "freeze": freeze,
@@ -747,11 +728,13 @@ def main() -> None:
         "annotation": {
             "provenance": review["provenance"],
             "child_labels_submitted": args.child_labels == "human",
-            "child_labels_note": "omit：未向平台提交子块标注，辅助 P/R/F1 记为缺失（非人工核验标注不得声明为 human）",
+            "child_labels_note": "已提交人工子块标注"
+            if args.child_labels == "human"
+            else "未提交子块标注，辅助 P/R/F1 记为缺失",
             "flagged_notes": {
                 t: (review["cases"][t].get("notes") or "")[:500] for t in review["flagged"]
             },
-            "included_flagged": bool(args.include_flagged),
+            "included_flagged": bool(review["flagged"]),
         },
         "cases_noev": review["noev"],
         "cases_flagged": review["flagged"],

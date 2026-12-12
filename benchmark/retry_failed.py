@@ -1,11 +1,7 @@
-"""重试知识库中入库失败的文档（如模型日上限、瞬时故障导致）。
-
-用法：
-  python retry_failed.py --api-base http://127.0.0.1:18790 \
-      --username bench_admin --password <pw> --kb-id <kb_id>
-"""
+"""重试知识库中入库失败的文档。重新向量化可能产生费用。"""
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -15,13 +11,16 @@ from run_crud_benchmark import Api, kb_documents, log  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-base", required=True)
     parser.add_argument("--username", required=True)
-    parser.add_argument("--password", required=True)
+    parser.add_argument("--password", help="评测账号密码，也可设置 BENCH_PASSWORD")
     parser.add_argument("--kb-id", required=True)
     parser.add_argument("--max-wait", type=int, default=3600)
     args = parser.parse_args()
+    args.password = args.password or os.environ.get("BENCH_PASSWORD")
+    if not args.password:
+        parser.error("请设置 BENCH_PASSWORD 或传入 --password")
 
     api = Api(args.api_base)
     token = api.req(

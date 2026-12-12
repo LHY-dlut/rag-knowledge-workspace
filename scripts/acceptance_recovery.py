@@ -272,9 +272,9 @@ async def main():
         for log in logs:
             log.close()
         report["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
-        (root / os.environ.get("RECOVERY_REPORT", "artifacts/acceptance/recovery.json")).write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        output = root / os.environ.get("RECOVERY_REPORT", "artifacts/acceptance/recovery.json")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(
             json.dumps(
                 {k: report[k] for k in ("status", "checks", "elapsed_ms")}, ensure_ascii=False

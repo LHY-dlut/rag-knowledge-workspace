@@ -46,12 +46,10 @@ def main():
     env = dict(os.environ)
     env["MODEL_PROVIDER"] = "demo"
     if args.real_models:
+        if args.credentials is None:
+            parser.error("--real-models requires --credentials")
         credentials = dict(
-            csv.reader(
-                (args.credentials or root.parents[1] / "默认业务空间-apiKey-7545941.csv")
-                .read_text(encoding="utf-8-sig")
-                .splitlines()
-            )
+            csv.reader(args.credentials.read_text(encoding="utf-8-sig").splitlines())
         )
         env.update(
             MODEL_PROVIDER="dashscope",

@@ -280,13 +280,16 @@ async def test_detailed_protocol_feedback_does_not_extend_exhausted_retry_limit(
 @pytest.mark.parametrize("index", range(5))
 async def test_original_five_frozen_boundary_protocol_only_mock(index):
     """Reuse human labels as a Mock oracle; not a fresh real-model semantic evaluation."""
-    path = Path(__file__).parents[1] / "artifacts/human_eval_20261002_v1/confirmed_dataset.json"
+    path = Path(__file__).parent / "fixtures/confirmed_cases.json"
     data = path.read_bytes()
+    cases = json.loads(data)
+    # Validate the original five records independent of checkout line endings.
+    canonical = json.dumps(cases, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     assert (
-        hashlib.sha256(data).hexdigest()
-        == "4e81e85c37758da209fe660b0bc0ada1567b3e608f6ffc594e458af978eaa944"
+        hashlib.sha256(canonical.encode()).hexdigest()
+        == "06f2c32aa33ceb5e04bfeb7ccd57306709c77ae5d0570345ebf984f961810031"
     )
-    case = json.loads(data)["cases"][index]
+    case = cases[index]
     quote = case["provenance"][0]["quote"] if case["provenance"] else "报销需发票和审批单。"
     src = Citation(
         source_id="S1",

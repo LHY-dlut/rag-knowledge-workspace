@@ -1,11 +1,7 @@
-"""把三档评测报告 JSON 转成 Markdown 汇总（供仓库记录与简历引用）。
+"""读取 CRUD-RAG 评测 JSON，在同一目录生成同名 Markdown 报告。"""
 
-用法：
-  python make_report.py bench_runner/out/crud_bench_report_YYYYmmdd-HHMMSS.json
-"""
-
+import argparse
 import json
-import sys
 from pathlib import Path
 
 METRIC_LABELS = [
@@ -29,17 +25,17 @@ def fmt(value) -> str:
 
 
 def main() -> None:
-    path = Path(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path, help="run_crud_benchmark.py 导出的 JSON 文件")
+    path = parser.parse_args().report
     data = json.loads(path.read_text(encoding="utf-8"))
     strategies = list(data["strategies"].keys())
     lines = [
-        "# CRUD-RAG 公开基准 · 三档检索策略对比",
+        "# CRUD-RAG 检索策略评测",
         "",
-        f"生成时间：{data['generated_at']}　协议：{data['protocol']}",
-        f"人工确认文件 SHA256：`{data['review_file_sha256']}`",
+        f"报告生成于 {data['generated_at']}。人工确认文件 SHA-256 为 `{data['review_file_sha256']}`。",
         "",
-        "> 公平检索三档：相同候选与上下文预算，仅切换向量 / BM25+RRF / 重排组件；",
-        "> 关闭改写、多查询与 HyDE。评分为真实模型（qwen-plus + text-embedding-v4 + gte-rerank-v2）。",
+        "> 结果仅适用于本次语料、标注与检索配置。缺失值单列，不补零。",
         "",
         "## 总体指标",
         "",
@@ -52,11 +48,10 @@ def main() -> None:
 
     lines += [
         "",
-        "## 索引冻结快照",
+        "## 索引快照",
         "",
-        f"- 知识库 ID：`{data['freeze']['kb_id']}`",
-        f"- 冻结时间：{data['freeze']['frozen_at']}　知识库版本：{data['freeze']['kb_revision']}",
-        f"- 文档数：{len(data['freeze']['documents'])}",
+        f"- 知识库 `{data['freeze']['kb_id']}`，版本 {data['freeze']['kb_revision']}",
+        f"- 快照记录于 {data['freeze']['frozen_at']}，包含 {len(data['freeze']['documents'])} 份文档",
         "",
     ]
 
@@ -64,13 +59,13 @@ def main() -> None:
     lines += [
         "## 标注与绑定",
         "",
-        f"- 原子事实：{len(data['fact_report'])} 题，剔除无法逐字定位的事实 {dropped} 条（逐题记录见 JSON）",
-        f"- 证据区间绑定问题：{len(data['bind_problems'])} 条",
-        f"- 未纳入的核对条目：无证据 {len(data['cases_noev'])}、存疑 {len(data['cases_flagged'])}",
+        f"- 分解了 {len(data['fact_report'])} 道题的答案，剔除无法逐字定位的事实 {dropped} 条",
+        f"- 发现 {len(data['bind_problems'])} 条证据区间绑定问题",
+        f"- 人工核对时标记了 {len(data['cases_noev'])} 道无证据题和 {len(data['cases_flagged'])} 道存疑题",
         "",
     ]
     if data["bind_problems"]:
-        lines += ["绑定问题明细：", ""]
+        lines += ["### 绑定问题明细（最多 20 条）", ""]
         lines += [f"- {p}" for p in data["bind_problems"][:20]]
         lines += [""]
 
@@ -92,12 +87,10 @@ def main() -> None:
         "",
         "## 口径说明",
         "",
-        "- 指标定义与平台质量评测一致：Context Recall 为被证据支持的参考事实占比；",
-        "  Context Precision 为证据排名的平均精度（AP）；Faithfulness 为被引用证据支持的答案声明占比；",
-        "  Answer Relevancy 为裁判 0-1 评分。缺失值单列，不补零。",
-        "- 语料为 314 份去重文本的受限子集（官方附带新闻 + 200 条独立片段），",
-        "  不等同完整 CRUD-RAG 语料库规模；本地适配协议与官方随机抽取协议存在差异，",
-        "  成绩不能直接当作原论文复现成绩。",
+        "- Context Recall 衡量检索证据覆盖了多少参考事实。",
+        "- Context Precision 表示相关证据在检索结果中的平均精度（AP）。",
+        "- Faithfulness 衡量回答中的陈述有多少得到引用证据支持。",
+        "- Answer Relevancy 衡量回答对问题的回应程度，取值范围为 0 到 1。",
     ]
     out = path.with_suffix(".md")
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")

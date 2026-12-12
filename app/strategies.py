@@ -1,4 +1,4 @@
-"""Screenshot-derived presets. Chunking stays a per-KB indexing decision."""
+"""Query-time retrieval presets. Each knowledge base keeps its own chunking policy."""
 
 from copy import copy
 

@@ -34,7 +34,7 @@ def main():
             assert "application_id" in columns
             columns = {row[1] for row in db.execute("PRAGMA table_info(document)")}
             assert "index_revision" in columns
-            assert "runevent" in tables
+            assert {"runevent", "generatedartifact", "providerbudget"} <= tables
             columns = {row[1] for row in db.execute("PRAGMA table_info(agentrun)")}
             assert {"lease_owner", "lease_until", "event_sequence", "request_snapshot"} <= columns
         with closing(sqlite3.connect(temporary / "vectors.sqlite3")) as db:
@@ -42,20 +42,21 @@ def main():
             assert {"embedding", "parent_id", "owner_id"} <= columns
     result = {
         "passed": True,
-        "dialect": "SQLite migration execution + separately exported MySQL/PostgreSQL DDL",
-        "business_migrations": [
-            "0001_initial",
-            "0002_applications_feedback_datasets",
-            "0003_document_index_revision",
-            "0004_durable_chat",
-        ],
-        "vector_migrations": ["0001_initial"],
+        "dialect": "SQLite",
+        **{
+            f"{label}_migrations": sorted(
+                p.stem for p in (root / "app/migrations" / alias).glob("[0-9]*.py")
+            )
+            for label, alias in (("business", "business"), ("vector", "vectors"))
+        },
         "idempotent_apply": True,
         "real_mysql_postgresql_verified": False,
     }
-    Path(
+    output = Path(
         os.environ.get("MIGRATION_REPORT", str(root / "artifacts" / "migration_verification.json"))
-    ).write_text(json.dumps(result, indent=2), encoding="utf-8")
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result, indent=2))
 
 

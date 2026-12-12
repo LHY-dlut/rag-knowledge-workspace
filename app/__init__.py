@@ -1,1 +1,1 @@
-"""Independent architecture reproduction; not the original project's source."""
+"""知序文档问答服务。"""

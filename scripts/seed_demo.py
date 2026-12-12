@@ -1,4 +1,4 @@
-"""Create three screenshot-style applications via the same public APIs as Vue."""
+"""Create three document collections and their chat applications via the HTTP API."""
 
 import argparse
 import getpass

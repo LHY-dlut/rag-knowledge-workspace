@@ -5,6 +5,7 @@ import asyncio
 import csv
 import hashlib
 import json
+import secrets
 import time
 from copy import copy
 from datetime import datetime
@@ -36,8 +37,7 @@ from app.vector_store import VectorStore
 from scripts.acceptance_real import MeteredTransport
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUT = ROOT / "artifacts/human_eval_20261002_v1"
-KB_ID = "06c48af9-5605-4ac2-9683-191118fbdad0"
+DEFAULT_OUT = ROOT / "artifacts/human_eval"
 REQUEST_CAP = 120
 
 
@@ -86,7 +86,7 @@ def settings():
         model_provider="demo",
         business_db_url=private["TEST_BUSINESS_DB_URL"],
         vector_db_url=private["TEST_VECTOR_DB_URL"],
-        jwt_secret="human-evaluation-isolated-no-http-server-20261002",
+        jwt_secret=secrets.token_hex(32),
         enable_api_workers=False,
     )
 
@@ -286,9 +286,9 @@ def make_plan():
     }
 
 
-async def prepare(out):
+async def prepare(out, kb_id):
     out.mkdir(parents=True, exist_ok=True)
-    state = await snapshot(KB_ID)
+    state = await snapshot(kb_id)
     dataset = make_dataset(state)
     plan = make_plan()
     frozen = {"frozen_at": now(), "snapshot_sha256": digest(state), "state": state}
@@ -308,7 +308,7 @@ async def prepare(out):
     rows = [
         "# 小型人工评测核对表（待确认）",
         "",
-        f"固定知识库 `{KB_ID}`，revision={state['kb_revision']}。标注和评测期间不重建索引。",
+        f"固定知识库 `{kb_id}`，revision={state['kb_revision']}。标注和评测期间不重建索引。",
         "",
         "## 固定原文与子块",
         "",
@@ -482,11 +482,16 @@ def triage(case, result, audit, stages):
     return "核对最终答案与引用；无自动归因"
 
 
-async def run(out, config):
+async def run(out, config, credentials_path=None):
     destination = out / "formal"
     if destination.exists():
         raise FileExistsError("Formal results already exist; use a new evaluation version")
     approval = require_approval(out)
+    if credentials_path is None:
+        raise ValueError("请通过 --credentials 指定模型配置 CSV")
+    credentials = dict(csv.reader(credentials_path.read_text(encoding="utf-8-sig").splitlines()))
+    if not all(credentials.get(key) for key in ("apiKey", "dashScope", "openAiCompatible")):
+        raise ValueError("模型配置 CSV 缺少必需字段")
     state = await verify(out)
     plan = load(out / "comparison_plan.json")
     cases = load(out / "annotation_proposal.json")["cases"]
@@ -517,7 +522,7 @@ async def run(out, config):
     dataset = await EvaluationDataset.create(
         owner_id=state["owner_id"],
         kb_id=state["kb_id"],
-        name="人工核对闭环 20261002 v1",
+        name="文档问答人工标注集",
         origin="manual",
         cases=stored_cases,
     )
@@ -532,13 +537,6 @@ async def run(out, config):
         frozen=True,
     )
     destination.mkdir(exist_ok=False)
-    credentials = dict(
-        csv.reader(
-            (ROOT.parents[1] / "默认业务空间-apiKey-7545941.csv")
-            .read_text(encoding="utf-8-sig")
-            .splitlines()
-        )
-    )
     real_settings = config.model_copy(
         update={
             "model_provider": "dashscope",
@@ -688,12 +686,12 @@ async def main(args):
     await init_database(config)
     try:
         if args.action == "prepare":
-            await prepare(args.output)
+            await prepare(args.output, args.kb_id)
         elif args.action == "verify":
             await verify(args.output)
             print("Frozen documents, indices, configuration and code unchanged; no model calls")
         else:
-            await run(args.output, config)
+            await run(args.output, config, args.credentials)
     finally:
         await close_database()
 
@@ -702,4 +700,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prepare", "verify", "run"])
     parser.add_argument("--output", type=Path, default=DEFAULT_OUT)
-    asyncio.run(main(parser.parse_args()))
+    parser.add_argument("--kb-id", help="prepare 使用的隔离测试知识库 ID")
+    parser.add_argument("--credentials", type=Path, help="run 使用的本地模型配置 CSV")
+    args = parser.parse_args()
+    if args.action == "prepare" and not args.kb_id:
+        parser.error("prepare requires --kb-id")
+    if args.action == "run" and not args.credentials:
+        parser.error("run requires --credentials")
+    asyncio.run(main(args))

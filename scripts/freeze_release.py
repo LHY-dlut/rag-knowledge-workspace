@@ -36,9 +36,10 @@ def inventory():
         "frontend/vite.config.js",
         "frontend/index.html",
         "frontend/Dockerfile",
-        "artifacts/human_eval_20261002_v1/confirmed_dataset.json",
     )
     files = {ROOT / name for name in names if (ROOT / name).is_file()}
+    files.update((ROOT / "benchmark").glob("*.py"))
+    files.add(ROOT / "benchmark/README.md")
     for folder in folders:
         files.update(
             p

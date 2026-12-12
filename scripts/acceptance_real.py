@@ -167,6 +167,7 @@ async def main(args):
     finally:
         report["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
         report["request_count"] = len(report["network_requests"])
+        args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(
             json.dumps(

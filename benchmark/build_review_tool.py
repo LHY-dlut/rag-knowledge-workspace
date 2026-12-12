@@ -1,21 +1,14 @@
-"""Build the standalone human-review tool for CRUD/RGB official labels.
+"""读取 BENCH_PREPARED_DIR 中的 CRUD-RAG 和 RGB 标注数据，生成离线人工核对页面。"""
 
-Reads the frozen prepared_v2 files (queue, cases, contexts, corpus, manifest)
-and emits a single self-contained HTML page. The page lets a human reviewer,
-per case: confirm/edit the official answer, select precise evidence spans
-(document_id/start/end/quote) inside the original source text, mark
-no-relevant-evidence, or flag anomalies. Progress persists in localStorage;
-export writes the protocol-required human_review_confirmed_v1.json.
-
-Frozen inputs are never modified by this script.
-"""
-
+import argparse
 import hashlib
 import json
+import os
+from datetime import date
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
-PREPARED = BASE / "prepared_v2"
+PREPARED = Path(os.environ.get("BENCH_PREPARED_DIR", BASE / "prepared_v2"))
 OUT = Path(__file__).resolve().parent / "human_review_tool.html"
 
 
@@ -24,6 +17,7 @@ def load(name: str):
 
 
 def main() -> None:
+    argparse.ArgumentParser(description=__doc__).parse_args()
     queue = load("human_review_queue.json")
     manifest_bytes = (PREPARED / "manifest.json").read_bytes()
     manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
@@ -90,7 +84,7 @@ def main() -> None:
         raise SystemExit(f"corpus texts missing for: {missing[:5]}")
 
     payload = {
-        "built_at": "2026-10-05",
+        "built_at": date.today().isoformat(),
         "prepared_manifest_sha256": manifest_sha,
         "cases": cases,
     }
@@ -314,8 +308,8 @@ function exportJson(){
   const out={
     reviewer:reviewer,
     exported_at:new Date().toISOString(),
-    prepared_manifest_sha256:document.getElementById("manifestSha").textContent,
-    source:"review_tool/human_review_tool.html",
+    prepared_manifest_sha256:DATA.prepared_manifest_sha256,
+    source:"benchmark/human_review_tool.html",
     cases:DATA.cases.map(c=>({
       case_id:c.case_id,
       review_status:state[c.case_id].review_status,
@@ -332,7 +326,7 @@ function exportJson(){
   a.download="human_review_confirmed_v1.json";
   a.click();
   URL.revokeObjectURL(a.href);
-  alert(`已导出 ${out.cases.filter(x=>x.review_status!=="pending").length}/${DATA.cases.length} 条。请将文件保存到 prepared_v2/ 目录（文件名保持 human_review_confirmed_v1.json）。`);
+  alert(`已导出 ${out.cases.filter(x=>x.review_status!=="pending").length}/${DATA.cases.length} 条。请将 human_review_confirmed_v1.json 保存到评测数据目录。`);
 }
 function importJson(file){
   const reader=new FileReader();

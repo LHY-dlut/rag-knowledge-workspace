@@ -1,57 +1,88 @@
-# 公开基准评测工具（CRUD-RAG / RGB）
+# CRUD-RAG 检索评测
 
-本目录包含公开基准（CRUD-RAG、RGB）评测的两件工具。评测协议见本机
-`evaluation/public_benchmarks_20261002/PROTOCOL.md`；冻结数据与人工确认文件
-不随源码分发（CRUD 官方语料未找到许可文件，不认定再分发授权）。
+离线工具可以核对 CRUD-RAG 和 RGB 标注、校验 CRUD-RAG 测试题、生成 Markdown 报告。在线评测只运行 CRUD-RAG，比较向量检索、混合检索和混合检索加重排。指标定义和实验结果见[评测说明](../docs/evaluation.md)。
 
-## 1. 人工标签核对工具
+## 准备数据
 
-```bash
-python build_review_tool.py
-```
-
-生成单文件 `human_review_tool.html`（内嵌 168 个待核对条目与原文）。
-人工核对：确认/修改官方答案 → 在原文中框选证据区间 → 逐条确认 →
-导出 `human_review_confirmed_v1.json`，保存到冻结数据目录的 `prepared_v2/`。
-
-协议要求：证据区间必须由人工从原文选择，脚本不得代签。
-
-## 2. CRUD 三档策略对比执行器
+仓库不分发第三方语料与标注。请从对应数据集的发布方获取有权使用的文本和题目，按下表整理成 UTF-8 文件。入库时只读取指定数据目录内的清单和语料。以下 Bash 命令均从仓库根目录执行。
 
 ```bash
-# 冻结数据目录通过环境变量指定（默认 ../prepared_v2）
-export BENCH_PREPARED_DIR=/path/to/public_benchmarks_20261002/prepared_v2
-
-# 1) 先校验人工确认文件完整性（不调用任何服务）
-python run_crud_benchmark.py \
-  --api-base http://127.0.0.1:18790 \
-  --username bench_admin --password <password> \
-  --review-file /path/to/human_review_confirmed_v1.json \
-  --check-only
-
-# 2) 预入库并冻结索引（可在人工核对期间先做，只有 embedding 成本）
-python run_crud_benchmark.py --api-base http://127.0.0.1:18790 \
-  --username bench_admin --password <password> --ingest-only
-
-# 3) 正式三档评测（复用已冻结的索引）
-python run_crud_benchmark.py \
-  --api-base http://127.0.0.1:18790 \
-  --username bench_admin --password <password> \
-  --review-file /path/to/human_review_confirmed_v1.json \
-  --credentials-csv /path/to/credentials.csv \
-  --pg-container <compose项目名>-postgres-1 \
-  --kb-id <第 2 步输出的知识库 ID>
-
-# 4) 生成 Markdown 汇总
-python make_report.py out/crud_bench_report_<时间戳>.json
+export BENCH_PREPARED_DIR="$PWD/prepared_v2"
 ```
 
-流程：校验人工确认 → 注册/登录 → 创建隔离评测知识库 → 上传 314 份
-CRUD 语料 → 等待入库并冻结索引快照 → 真实模型把官方答案分解为原子事实
-（温度 0，逐条验证可在证据原文逐字定位）→ 通过 PostgreSQL 容器把人工证据
-区间绑定到真实子块 ID → 按 `prepared_v2/protocol.json` 的
-`fair_retrieval_configs` 逐档运行 dense/hybrid/full（分批防 300s 超时）→
-导出报告 JSON（四指标、拒答率、辅助 P/R/F1、缺失清单、耗时、索引快照）。
+| 数据目录中的文件 | 内容 |
+| --- | --- |
+| `corpus/<document_id>.txt` | 每份文档一个文件，按内容去重。文件名去掉扩展名后即文档 ID |
+| `crud/cases.json` | 题目数组。下方示例的证据是原文「周一开馆。」的前两个字符，区间左闭右开 |
+| `manifest.json` | 自备数据清单，可记录数据版本和文件摘要。核对页面会计算此文件的 SHA-256 |
+| `human_review_queue.json` | 核对队列，如 `{"cases":[{"case_id":"q1","review_status":"pending"}]}`，每个核对条目一行记录 |
+| `rgb/cases.json`、`rgb/contexts.json` | 只核对 CRUD-RAG 时将这两个文件都设为 `[]` |
+| `crud_ingestion_allowlist.json` | 入库清单，如 `{"documents":[{"external_document_id":"doc1","path":"corpus/doc1.txt"}]}`，路径相对于数据目录 |
 
-公平检索三档使用相同预算（candidate_k=16、context_k=4、context_chars=10000），
-仅切换向量、BM25/RRF、重排组件；改写/多查询/HyDE 全部关闭。
+```json
+[
+  {
+    "case_id": "q1",
+    "split": "test",
+    "task": "qa",
+    "question": "哪天开馆？",
+    "reference_answer": "周一",
+    "official_evidence": [{"document_id": "doc1", "start": 0, "end": 2}]
+  }
+]
+```
+
+如需核对 RGB，题目数组包含 `case_id`、`question`、`official_answer`。上下文数组包含 `case_id`、`base_case_id`、`condition`、`noise_rate`、`context_document_ids`、`official_expected_answerable`、`official_relevant_document_ids`。用 `base_case_id` 关联题目，将上下文的 `case_id` 加入核对队列。
+
+## 离线核对
+
+```bash
+python benchmark/build_review_tool.py
+```
+
+在浏览器打开 `benchmark/human_review_tool.html`，逐题确认答案并从原文选取证据。将导出的 `human_review_confirmed_v1.json` 保存到数据目录。页面内嵌原文，请与标注文件一同保存在本地。
+
+```bash
+review="$BENCH_PREPARED_DIR/human_review_confirmed_v1.json"
+python benchmark/run_crud_benchmark.py --check-only --review-file "$review"
+```
+
+校验只读取确认文件和 `crud/cases.json`。每道 `test` 题都应有 `done` 记录、非空的 `confirmed_answer` 和 `confirmed_evidence_spans`。缺题、未确认、存疑或无证据时，命令返回非零状态。请先处理这些条目，再运行下列命令。
+
+## 在线入库与评测
+
+使用独立的评测实例和账号，将账号密码放在环境变量 `BENCH_PASSWORD` 中。入库会创建知识库并上传语料，使用远程向量模型时会产生费用。登录失败时脚本会尝试注册。
+
+```bash
+api=http://127.0.0.1:8080
+python benchmark/run_crud_benchmark.py --api-base "$api" --username bench_admin --ingest-only
+```
+
+核对 `benchmark/out/ingested_kb.json` 中的文档数与清单一致。将下列检索配置保存为数据目录中的 `protocol.json`。其余参数沿用 [RetrievalConfig](../app/schemas.py) 的默认值。
+
+```json
+{
+  "fair_retrieval_configs": {
+    "dense":  {"hybrid": false, "rerank": false, "candidate_k": 16, "context_k": 4, "context_chars": 10000},
+    "hybrid": {"hybrid": true,  "rerank": false, "candidate_k": 16, "context_k": 4, "context_chars": 10000},
+    "full":   {"hybrid": true,  "rerank": true,  "candidate_k": 16, "context_k": 4, "context_chars": 10000}
+  }
+}
+```
+
+**正式评测会产生模型费用。** 脚本直接把问题与确认答案发给百炼 `qwen-plus` 分解事实，即使平台使用 `demo` 模式也会发出请求。请将百炼配置保存在仓库外的两列 CSV 中，第一列分别填 `apiKey` 和 `openAiCompatible`，第二列填对应密钥和兼容接口基址。把 CSV 文件路径放入环境变量 `BENCH_CREDENTIALS_CSV`。
+
+脚本通过 Docker 读取 PostgreSQL 文档子块，依次更新指定知识库的检索配置并向平台提交评测。平台调用模型也可能产生费用。下例沿用首页的 Compose 项目名 `zhixu`，使用独立评测实例时请同时替换项目名和 API 地址。
+
+```bash
+kb=$(python -c 'import json; print(json.load(open("benchmark/out/ingested_kb.json", encoding="utf-8"))["kb_id"])')
+python benchmark/run_crud_benchmark.py --api-base "$api" --username bench_admin \
+  --review-file "$review" --credentials-csv "$BENCH_CREDENTIALS_CSV" \
+  --pg-container "$(docker compose -p zhixu ps -q postgres)" --kb-id "$kb"
+```
+
+运行完成后，使用命令输出的 JSON 路径离线生成同名 Markdown 报告。
+
+```bash
+python benchmark/make_report.py benchmark/out/crud_bench_report_YYYYmmdd-HHMMSS.json
+```
