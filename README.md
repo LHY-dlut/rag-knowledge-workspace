@@ -63,5 +63,3 @@ flowchart LR
 ## 继续阅读
 
 [配置、运行记录与回归测试](docs/workflow.md) · [启动与运维](docs/启动与运维.md) · [文档切分与检索](docs/项目复现与学习指南.md) · [工程来源](docs/来源与功能映射.md)
-
-知序从一个高级 RAG 平台复现工程演进而来。Supervisor 的分工、按需判断证据和反馈回归的设计参考了 [chou-zjq/rag-agent](https://github.com/chou-zjq/rag-agent)。
