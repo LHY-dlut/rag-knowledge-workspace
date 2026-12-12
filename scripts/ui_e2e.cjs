@@ -27,11 +27,12 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
   page.on('pageerror', e => errors.push(e.message));
   try {
     await page.goto(process.env.UI_BASE_URL || 'http://127.0.0.1:5173');
-    await page.getByPlaceholder('至少 3 位字母、数字或下划线').fill(`ui_${Date.now()}`);
+    const username = process.env.UI_OFFLINE_EXTRAS === '1' ? 'inkseek_' + Date.now().toString().slice(-5) : `ui_${Date.now()}`;
+    await page.getByPlaceholder('至少 3 位字母、数字或下划线').fill(username);
     await page.getByPlaceholder('至少 8 位').fill('ui-test-password-123');
     await page.getByRole('button', { name: '创建账号', exact: true }).click();
     await page.getByRole('button', { name: '＋ 创建知识库', exact: true }).click();
-    await page.getByPlaceholder('知识库名称', { exact: true }).fill('差旅与休假制度');
+    await page.getByPlaceholder('知识库名称', { exact: true }).fill('员工手册');
     await page.getByRole('button', { name: '创建', exact: true }).click();
     const nav = name => page.locator('nav button').filter({ hasText: name }).click();
     await nav('文档与片段');
@@ -44,7 +45,15 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     await page.getByRole('button', { name: '发送 ↗', exact: true }).click();
     await page.locator('.message.assistant .answer-text').filter({ hasText: '7天' }).waitFor({ timeout: T });
     await page.getByRole('button', { name: '发送 ↗', exact: true }).waitFor();
+    const answer = page.locator('.message.assistant').last();
+    await answer.getByRole('button', { name: '查看原文 [S1]', exact: true }).first().click();
+    const source = answer.locator('details.citation[open]').filter({ hasText: '差旅与休假制度.md' });
+    await source.locator('p').filter({ hasText: '7天内提交报销申请' }).waitFor();
+    if (process.env.UI_OFFLINE_EXTRAS === '1') {
+      await source.locator('mark').filter({ hasText: '7天内提交报销申请' }).waitFor();
+    }
     await page.screenshot({ path: path.join(output, 'ui_chat.png'), fullPage: true });
+    await source.locator('summary').click();
     // Real browser refresh retains tab login and accepted history.
     await page.reload();
     await page.locator('.history-item').first().waitFor();
@@ -80,9 +89,11 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     await page.getByRole('button', { name: '发送 ↗', exact: true }).click();
     await page.locator('.artifact-review').waitFor({ timeout: T });
     assert.equal(await page.locator('.artifact-card').count(), 0);
+    await page.locator('.message.assistant').last().getByRole('button', { name: '查看原文 [S1]' }).first().click();
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, 'ui_review.png'), fullPage: true, animations: 'disabled' });
     await page.reload();
     await page.locator('.artifact-review').waitFor({ timeout: T });
-    await page.screenshot({ path: path.join(output, 'ui_review.png'), fullPage: true });
     await page.getByRole('button', { name: '确认保存', exact: true }).click();
     await page.locator('.artifact-card').waitFor({ timeout: T });
     assert.equal(await page.locator('.artifact-card').count(), 1);
@@ -167,10 +178,17 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     if (process.env.UI_OFFLINE_EXTRAS === '1') {
       await page.locator('.sidebar-footer').filter({ hasText: '演示模式' }).waitFor();
       await page.keyboard.press('Escape');
+      await nav('质量评测');
+      await page.locator('.code-input textarea').fill('[{"question":"仅限员工手册"}]');
+      await nav('文档与片段');
       await page.getByRole('button', { name: '＋ 创建知识库', exact: true }).click();
       await page.getByPlaceholder('知识库名称', { exact: true }).fill('项目手册');
       await page.getByRole('button', { name: '创建', exact: true }).click();
       await page.locator('.sidebar').getByText('项目手册', { exact: true }).waitFor();
+      await nav('质量评测');
+      assert.doesNotMatch(await page.locator('.code-input textarea').inputValue(), /仅限员工手册/);
+      extra.push('evaluation_draft_isolation');
+      await nav('文档与片段');
       await page.getByPlaceholder('新文档标签，可选，逗号分隔').fill('产品');
       const [upload] = await Promise.all([page.waitForEvent('filechooser'),
         page.getByRole('button', { name: '＋ 上传文档', exact: true }).click()]);
@@ -207,10 +225,33 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
       await page.locator('.el-drawer .retrieval-summary').waitFor();
       assert.deepEqual(await page.locator('.el-drawer .retrieval-summary dd').allTextContents(), ['4 轮', '1 次', '3 次']);
       extra.push('retrieval_reuse_live_and_history');
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: '运行记录' }).waitFor({ state: 'hidden' });
+      await page.setViewportSize({ width: 390, height: 844 });
+      const openMenu = page.getByRole('button', { name: '打开导航' });
+      await openMenu.click();
+      assert.equal(await page.locator('nav button').count(), 9);
+      await nav('文档与片段');
+      await page.getByRole('button', { name: '重建索引' }).click({ trial: true });
+      assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+      await openMenu.click();
+      await page.keyboard.press('Escape');
+      await openMenu.click();
+      await nav('知识问答');
+      await page.locator('.chat-panel textarea').fill('草稿不应跨登录保留');
+      await openMenu.click();
+      await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: '退出登录' }).click()]);
+      await page.getByPlaceholder('至少 3 位字母、数字或下划线').fill(username);
+      await page.getByPlaceholder('至少 8 位').fill('ui-test-password-123');
+      await page.getByRole('button', { name: '登录', exact: true }).click();
+      const composer = page.locator('.chat-panel textarea');
+      await composer.waitFor();
+      assert.equal(await composer.inputValue(), '');
+      extra.push('mobile_navigation_and_document_actions', 'logout_discards_draft');
     }
     assert.deepEqual(errors, []);
     const result = { passed: true, checks: ['registration', 'knowledge_base', 'sample_upload',
-      'ready_status', 'chat_final_answer_and_citations', 'retrieval_debug', 'eight_switches', 'evaluation_chart',
+      'ready_status', 'chat_final_answer_and_citations', 'inline_reference_to_source', 'retrieval_debug', 'eight_switches', 'evaluation_chart',
       'supervisor_trace', 'review_after_refresh', 'feedback_regression', ...extra,
       'three_strategy_comparison', 'document_generated_dataset', 'application_creation_and_chat',
       'feedback_and_manual_dataset', 'model_connectivity_test', 'replacement_file_and_new_revision',
