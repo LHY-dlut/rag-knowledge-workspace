@@ -11,7 +11,21 @@ docker compose -p zhixu logs --tail=100 migrate api worker mysql postgres fronte
 
 MySQL 和 PostgreSQL 健康后，`migrate` 启用 pgvector、执行两库迁移并创建向量索引。**`migrate` 显示 `Exited (0)` 属于正常状态**。退出码非零时先查迁移日志和两库状态，修复原因后执行 `docker compose -p zhixu up --build -d`，确认 `api`、`worker` 均健康。
 
-默认只有 `frontend` 对本机开放，入口为 http://127.0.0.1:8080。叠加 `compose.dev.yml` 才会额外映射 API、MySQL 和 PostgreSQL 到本机的 8000、3307 和 5433 端口。
+默认只对本机开放[前端入口](http://127.0.0.1:8080)。要在同一台机器上同时运行开发和测试环境，使用不同的项目名，并分别叠加对应的端口配置。每个 worker 在自己的容器内写入心跳文件，上传资料仍由各个副本共享。
+
+| 本机端口 | 前端 | API | MySQL | PostgreSQL |
+|---|---:|---:|---:|---:|
+| 开发环境 | 8080 | 8000 | 3307 | 5433 |
+| 测试环境 | 18126 | 18125 | 13337 | 15463 |
+
+```sh
+docker compose -p zhixu -f compose.yml -f compose.dev.yml up --build -d
+docker compose -p zhixu-test -f compose.yml -f compose.acceptance.yml up --build -d
+```
+
+测试环境用 [`!override`](https://docs.docker.com/reference/compose-file/merge/#replace-value) 替换基础前端端口。端口被占用时，按 [.env.production.example](../.env.production.example) 中的 `RAG_DEV_*` 和 `RAG_TEST_*` 覆盖。开发环境前端沿用 `RAG_HTTP_PORT`。宿主机上的应用直连数据库时，还要让连接串中的端口与映射保持一致。容器之间仍使用服务名和原端口。
+
+## 故障排查
 
 - 页面打不开时先看 `frontend` 和 `api` 日志。`/api/live` 检查 API 进程，`/api/ready` 返回 503 时，查看 `data.databases` 中的 `business` 和 `vectors`，定位连接失败的数据库。
 - 上传或问答一直排队时，检查 `worker` 日志和健康状态。它的探针检查双库心跳，探针通过也要用实际问答验证模型调用。

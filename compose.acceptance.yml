@@ -1,8 +1,10 @@
-# Isolated ports; use a dedicated project name so volumes remain separate.
+# Use with -p zhixu-test so the two stacks also have independent volumes.
 services:
   mysql:
-    ports: ["127.0.0.1:13337:3306"]
+    ports: ["127.0.0.1:${RAG_TEST_MYSQL_PORT:-13337}:3306"]
   postgres:
-    ports: ["127.0.0.1:15463:5432"]
+    ports: ["127.0.0.1:${RAG_TEST_POSTGRES_PORT:-15463}:5432"]
   api:
-    ports: ["127.0.0.1:18125:8000"]
+    ports: ["127.0.0.1:${RAG_TEST_API_PORT:-18125}:8000"]
+  frontend:
+    ports: !override ["127.0.0.1:${RAG_TEST_HTTP_PORT:-18126}:80"]

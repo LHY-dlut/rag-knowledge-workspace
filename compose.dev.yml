@@ -1,7 +1,7 @@
 services:
   mysql:
-    ports: ["127.0.0.1:3307:3306"]
+    ports: ["127.0.0.1:${RAG_DEV_MYSQL_PORT:-3307}:3306"]
   postgres:
-    ports: ["127.0.0.1:5433:5432"]
+    ports: ["127.0.0.1:${RAG_DEV_POSTGRES_PORT:-5433}:5432"]
   api:
-    ports: ["127.0.0.1:8000:8000"]
+    ports: ["127.0.0.1:${RAG_DEV_API_PORT:-8000}:8000"]
