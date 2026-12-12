@@ -40,7 +40,7 @@ def render(tmp_path_factory):
             docker,
             "compose",
             "-p",
-            f"zhixu-{overlay}",
+            f"inkseek-{overlay}",
             "--env-file",
             "test.env",
             "-f",
@@ -90,7 +90,7 @@ def test_isolated_ports_and_named_volumes(render):
         assert dev["volumes"][key]["name"] != test["volumes"][key]["name"]
     for stack in (base, dev, test):
         worker = stack["services"]["worker"]
-        assert worker["environment"]["WORKER_HEALTH_FILE"] == "/tmp/zhixu-worker-health.json"
+        assert worker["environment"]["WORKER_HEALTH_FILE"] == "/tmp/inkseek-worker-health.json"
         assert (
             worker["environment"]["BUSINESS_DB_URL"]
             == stack["services"]["api"]["environment"]["BUSINESS_DB_URL"]

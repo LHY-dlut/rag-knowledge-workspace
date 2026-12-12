@@ -56,7 +56,7 @@ def _payload(run_id: str, node: str, ordinal: int, elapsed_ms: int, status: str)
     }
     if ordinal > 1:
         span["parentSpanId"] = span_id(1)
-    scope = {"scope": {"name": "zhixu-rag"}, "spans": [span]}
+    scope = {"scope": {"name": "inkseek-rag"}, "spans": [span]}
     return {"resourceSpans": [{"resource": {}, "scopeSpans": [scope]}]}
 
 

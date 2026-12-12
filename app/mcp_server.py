@@ -78,7 +78,7 @@ class _Session:
             result = {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "zhixu-tools", "version": "0.1.0"},
+                "serverInfo": {"name": "inkseek-tools", "version": "0.1.0"},
             }
         elif method == "ping":
             result = {}

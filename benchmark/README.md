@@ -72,13 +72,13 @@ python benchmark/run_crud_benchmark.py --api-base "$api" --username bench_admin 
 
 **正式评测会产生模型费用。** 脚本直接把问题与确认答案发给百炼 `qwen-plus` 分解事实，即使平台使用 `demo` 模式也会发出请求。请将百炼配置保存在仓库外的两列 CSV 中，第一列分别填 `apiKey` 和 `openAiCompatible`，第二列填对应密钥和兼容接口基址。把 CSV 文件路径放入环境变量 `BENCH_CREDENTIALS_CSV`。
 
-脚本通过 Docker 读取 PostgreSQL 文档子块，依次更新指定知识库的检索配置并向平台提交评测。平台调用模型也可能产生费用。下例沿用首页的 Compose 项目名 `zhixu`，使用独立评测实例时请同时替换项目名和 API 地址。
+脚本通过 Docker 读取 PostgreSQL 文档子块，依次更新指定知识库的检索配置并向平台提交评测。平台调用模型也可能产生费用。下例沿用首页的 Compose 项目名 `inkseek`，使用独立评测实例时请同时替换项目名和 API 地址。
 
 ```bash
 kb=$(python -c 'import json; print(json.load(open("benchmark/out/ingested_kb.json", encoding="utf-8"))["kb_id"])')
 python benchmark/run_crud_benchmark.py --api-base "$api" --username bench_admin \
   --review-file "$review" --credentials-csv "$BENCH_CREDENTIALS_CSV" \
-  --pg-container "$(docker compose -p zhixu ps -q postgres)" --kb-id "$kb"
+  --pg-container "$(docker compose -p inkseek ps -q postgres)" --kb-id "$kb"
 ```
 
 运行完成后，使用命令输出的 JSON 路径离线生成同名 Markdown 报告。

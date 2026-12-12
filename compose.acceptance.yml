@@ -1,4 +1,4 @@
-# Use with -p zhixu-test so the two stacks also have independent volumes.
+# Use with -p inkseek-test so the two stacks also have independent volumes.
 services:
   mysql:
     ports: ["127.0.0.1:${RAG_TEST_MYSQL_PORT:-13337}:3306"]

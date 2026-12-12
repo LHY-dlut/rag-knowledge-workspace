@@ -4,7 +4,9 @@
 
 ## 模型与工具配置
 
-用 Docker Compose 启动时在本地 `.env` 填写配置，改动后重新运行 `docker compose -p zhixu up -d`。API 和 worker 使用同一组参数。
+用 Docker Compose 启动时在本地 `.env` 填写配置，改动后重新运行 `docker compose -p inkseek up -d`。已有部署请沿用首次启动的项目名，以便继续挂载原有数据卷。API 和 worker 使用同一组参数。
+
+如果外部工具按名称筛选，请检查 MCP 客户端 `inkseek-rag`、服务端 `inkseek-tools` 和 OpenTelemetry scope `inkseek-rag`。工具名和调用参数保持不变。
 
 | 设置 | 默认 | 用途 |
 |---|---|---|

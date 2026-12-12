@@ -45,7 +45,7 @@ async def _exchange(process, name, arguments):
         {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "zhixu-rag", "version": "0.1.0"},
+            "clientInfo": {"name": "inkseek-rag", "version": "0.1.0"},
         },
         1,
     )

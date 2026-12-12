@@ -95,7 +95,7 @@ services:
     environment:
       <<: *backend-env
       # Each replica needs its own heartbeat, outside the shared uploads volume.
-      WORKER_HEALTH_FILE: /tmp/zhixu-worker-health.json
+      WORKER_HEALTH_FILE: /tmp/inkseek-worker-health.json
     command: ["python", "-m", "app.worker"]
     restart: unless-stopped
     depends_on:

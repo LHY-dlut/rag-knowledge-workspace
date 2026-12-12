@@ -100,7 +100,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>知序 · 官方标签人工核对工具</title>
+<title>墨索 InkSeek · 官方标签人工核对工具</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--line:#e3e6ea;--ink:#1f2328;--muted:#6a737d;--ok:#1a7f37;--warn:#9a6700;--bad:#cf222e;--accent:#0969da}
 *{box-sizing:border-box}
@@ -149,7 +149,7 @@ kbd{background:#eef0f2;border:1px solid var(--line);border-radius:4px;padding:0 
 </head>
 <body>
 <header>
-<h1>知序 · 官方标签人工核对</h1>
+<h1>墨索 InkSeek · 官方标签人工核对</h1>
 <span class="meta">准备 manifest SHA256: <span id="manifestSha"></span> · 构建于 <span id="builtAt"></span></span>
 <span class="spacer"></span>
 <span class="progress" id="progress"></span>
@@ -171,6 +171,7 @@ kbd{background:#eef0f2;border:1px solid var(--line);border-radius:4px;padding:0 
 </div>
 <script>
 const DATA = __PAYLOAD__;
+// Stable keys keep reviews created in earlier versions available.
 const LS_KEY = "zhixu-review-tool-v1";
 const LS_NAME = "zhixu-review-name";
 
