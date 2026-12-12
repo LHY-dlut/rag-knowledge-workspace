@@ -3,6 +3,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import StrictBool
 
 from app.artifact_storage import artifact_transaction
 from app.artifacts import (
@@ -24,6 +25,11 @@ router = APIRouter(prefix="/api")
 
 class ArtifactRequest(StrictModel):
     type: Literal["chart", "report", "webpage"]
+    confirmed: StrictBool = False
+
+
+class ReviewDecision(StrictModel):
+    approved: StrictBool
 
 
 @router.get("/runs/{run_id}/artifacts")
@@ -38,6 +44,24 @@ async def artifacts_for_run(run_id: str, user: User = Depends(current_user)):
 @router.post("/runs/{run_id}/artifacts")
 async def create_artifact(
     run_id: str, body: ArtifactRequest, request: Request, user: User = Depends(current_user)
+):
+    return await _save_or_review(run_id, request, user, conversion=body)
+
+
+@router.post("/runs/{run_id}/artifact-review")
+async def review_artifact(
+    run_id: str, body: ReviewDecision, request: Request, user: User = Depends(current_user)
+):
+    return await _save_or_review(run_id, request, user, decision=body)
+
+
+async def _save_or_review(
+    run_id: str,
+    request: Request,
+    user: User,
+    *,
+    conversion: ArtifactRequest | None = None,
+    decision: ReviewDecision | None = None,
 ):
     started = time.perf_counter()
     run = await AgentRun.get_or_none(id=run_id, owner_id=user.id)
@@ -75,6 +99,31 @@ async def create_artifact(
             or done.data.get("rejected") is not False
         ):
             raise HTTPException(409, "仅可转换已接受且未拒答的核验答案")
+        snapshot = current.request_snapshot
+        review = snapshot.get("artifact_review")
+        if decision is not None:
+            if not review or not snapshot.get("review_artifacts"):
+                raise HTTPException(409, "此回答没有待确认的成果")
+            target = "approved" if decision.approved else "declined"
+            if review["status"] not in {"pending", target}:
+                raise HTTPException(409, "该申请已经处理，不能更改决定")
+            if review["status"] == "pending":
+                review = {**review, "status": target}
+                current.request_snapshot = {**snapshot, "artifact_review": review}
+                await current.save(using_db=connection, update_fields=["request_snapshot"])
+                await journal(current, "artifact_review", review, connection)
+            if not decision.approved:
+                return {"data": {"artifact_review": review, "artifact": None}}
+            body = ArtifactRequest(type=review["type"], confirmed=True)
+        else:
+            assert conversion is not None
+            body = conversion
+            if snapshot.get("review_artifacts") and not body.confirmed:
+                raise HTTPException(409, "保存前需要确认")
+            if review and review["status"] == "pending":
+                raise HTTPException(409, "请先确认或放弃当前申请")
+            if review and review["status"] == "declined" and review["type"] == body.type:
+                raise HTTPException(409, "已放弃这项成果，请重新发起申请")
         live = {
             d.id: d.index_revision
             for d in documents
@@ -124,7 +173,10 @@ async def create_artifact(
                 elapsed_ms=round((time.perf_counter() - started) * 1000),
                 using_db=connection,
             )
-        return {"data": {**artifact_dto(item), "created": created}}
+        artifact = {**artifact_dto(item), "created": created}
+        if decision is not None:
+            return {"data": {"artifact_review": review, "artifact": artifact}}
+        return {"data": artifact}
 
 
 @router.get("/artifacts/{artifact_id}/download")

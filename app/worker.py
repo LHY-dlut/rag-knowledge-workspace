@@ -19,7 +19,12 @@ async def main():
     provider = make_provider(settings)
     worker = IngestionWorker(IngestionService(VectorStore(settings), provider, settings), settings)
     chat_worker = ChatWorker(
-        RAGAgent(provider, AdvancedRetrieverPipeline(VectorStore(settings), provider, settings)),
+        RAGAgent(
+            provider,
+            AdvancedRetrieverPipeline(VectorStore(settings), provider, settings),
+            check_policy=settings.answer_check_policy,
+            tool_transport=settings.tool_transport,
+        ),
         settings,
     )
     stopping = asyncio.Event()

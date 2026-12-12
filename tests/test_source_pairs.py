@@ -214,8 +214,7 @@ async def test_request_local_source_cache_never_crosses_document_content():
     assert sum(t == "check_source_predicate_parts" for t, _ in provider.calls) == 2
     assert len(cache) == 2
     assert all(
-        any(content in key for key in cache)
-        for content in (SOURCE["content"], changed["content"])
+        any(content in key for key in cache) for content in (SOURCE["content"], changed["content"])
     )
 
 
@@ -306,16 +305,30 @@ async def test_run_scoped_cache_reuses_source_projection_across_regenerations():
     cache = run_cache("run-under-test")
 
     first, _ = await review_atomic_scope(
-        provider, GOOD, focus, [focus], [SOURCE], {"S1"}, "问题",
-        source_evidence=refs, source_projection_cache=cache,
+        provider,
+        GOOD,
+        focus,
+        [focus],
+        [SOURCE],
+        {"S1"},
+        "问题",
+        source_evidence=refs,
+        source_projection_cache=cache,
     )
     after_first = sum(t == "check_source_predicate_parts" for t, _ in provider.calls)
 
     # Same source, same span, but a regenerated draft -- the case that repeats
     # inside one run.
     second, _ = await review_atomic_scope(
-        provider, GOOD, focus, [focus], [SOURCE], {"S1"}, "问题",
-        source_evidence=refs, source_projection_cache=cache,
+        provider,
+        GOOD,
+        focus,
+        [focus],
+        [SOURCE],
+        {"S1"},
+        "问题",
+        source_evidence=refs,
+        source_projection_cache=cache,
     )
     after_second = sum(t == "check_source_predicate_parts" for t, _ in provider.calls)
 

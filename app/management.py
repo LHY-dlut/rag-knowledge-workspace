@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from tortoise.transactions import in_transaction
 
 from app.evaluation import run_evaluation
+from app.metadata import parse_filters
 from app.models import (
     AgentRun,
     Application,
@@ -31,6 +32,7 @@ from app.schemas import (
     FeedbackInput,
     GeneratedCases,
     Judgment,
+    MetadataFilter,
 )
 from app.security import current_user, owned_kb
 from app.strategies import PRESETS, effective_kb
@@ -273,8 +275,16 @@ async def feedback_dataset(body: FeedbackDatasetInput, user: User = Depends(curr
     run = await AgentRun.get_or_none(id=body.run_id, owner_id=user.id, status="completed")
     if run is None or not await Feedback.exists(run_id=body.run_id, owner_id=user.id):
         raise HTTPException(404, "反馈或回答不存在")
+    filters = MetadataFilter.model_validate(run.request_snapshot.get("filters", {}))
+    question = run.query
+    if run.config_snapshot.get("structured_filters"):
+        question, filters = parse_filters(question, filters)
     case = EvaluationCase(
-        question=run.query,
+        question=question,
+        source_mode=run.request_snapshot.get("mode", "agent"),
+        filters=filters,
+        history=run.request_snapshot.get("history", []),
+        answerable=body.answerable,
         reference_answer=body.reference_answer,
         reference_facts=body.reference_facts,
     )

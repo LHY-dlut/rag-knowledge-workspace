@@ -1,7 +1,38 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { streamChat, api, scopedApi } from '../src/api.js'
-import { streamThenRefresh } from '../src/chat_completion.js'
+import { readConversation, streamThenRefresh } from '../src/chat_completion.js'
+
+test('a stale active id never replays an accepted turn already in history', async () => {
+  const messages = [{ role: 'user', run_id: 'r' }, { role: 'assistant', run_id: 'r' }]
+  const result = await readConversation('c', 'r', async url => {
+    assert.equal(url, '/conversations/c/messages')
+    return messages
+  })
+  assert.deepEqual(result, { messages })
+})
+
+test('a run that commits during history loading refreshes saved messages instead of appending a new turn', async () => {
+  const messages = [{ role: 'user', run_id: 'r' }, { role: 'assistant', run_id: 'r',
+    artifact_review: { type: 'report', status: 'declined' } }]
+  const calls = []
+  const result = await readConversation('c', 'r', async url => {
+    calls.push(url)
+    if (url === '/runs/r') return { id: 'r', status: 'completed', conversation_id: 'c' }
+    return calls.length === 1 ? [] : messages
+  })
+  assert.deepEqual(calls, ['/conversations/c/messages', '/runs/r', '/conversations/c/messages'])
+  assert.deepEqual(result, { messages })
+})
+
+test('only active runs from the chosen conversation produce a resume request', async () => {
+  for (const status of ['running', 'queued', 'cancelled', 'failed', 'timed_out']) {
+    const run = { id: 'r', query: 'question', conversation_id: 'c', status }
+    const result = await readConversation('c', 'r', async url => url === '/runs/r' ? run : [])
+    assert.deepEqual(result.resume, ['running', 'queued'].includes(status)
+      ? { run_id: 'r', query: run.query, conversation_id: 'c' } : undefined)
+  }
+})
 
 test('verified answer, refusal flag and citations survive a history outage after done', async () => {
   const original = globalThis.fetch

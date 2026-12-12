@@ -37,9 +37,11 @@ async def test_full_ingestion_retrieval_chat(client):
     trace = (await client.get(f"/api/runs/{run_id}", headers=headers)).json()["data"]
     assert [s["node"] for s in trace["steps"]] == [
         "route",
+        "supervisor",
         "rewrite",
         "retrieve",
         "grade",
+        "supervisor",
         "generate",
         "check",
     ]

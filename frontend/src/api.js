@@ -53,7 +53,9 @@ function waitForRecovery(attempt, signal) {
 }
 
 export async function streamChat(body, token, onEvent, signal) {
-  const run = body.run_id ? body : await api('/chat/runs', { method: 'POST', body, token, signal })
+  const run = body.run_id ? body : await api('/chat/runs', {
+    method: 'POST', body: { ...body, review_artifacts: true }, token, signal,
+  })
   onEvent('meta', run)
   let cursor = 0, completed = false
   for (let attempt = 0; attempt < 4 && !completed; attempt++) {
@@ -91,7 +93,10 @@ export async function streamChat(body, token, onEvent, signal) {
       if (state.status === 'completed') {
         onEvent('draft_reset', { reason: '从运行记录恢复' })
         onEvent('citations', { sources: state.citations })
-        onEvent('done', { answer: state.answer, run_id: run.run_id, rejected: state.rejected, artifacts: state.artifacts || [] })
+        onEvent('done', {
+          answer: state.answer, run_id: run.run_id, rejected: state.rejected, artifacts: state.artifacts || [],
+          artifact_review: state.artifact_review ?? null, steps: state.steps,
+        })
         completed = true
       } else if (['failed', 'cancelled', 'timed_out'].includes(state.status)) {
         throw new Error(state.error || '运行已中断')

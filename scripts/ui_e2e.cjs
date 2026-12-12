@@ -31,7 +31,7 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     await page.getByPlaceholder('至少 8 位').fill('ui-test-password-123');
     await page.getByRole('button', { name: '创建账号', exact: true }).click();
     await page.getByRole('button', { name: '＋ 创建知识库', exact: true }).click();
-    await page.getByPlaceholder('知识库名称', { exact: true }).fill('图文复现 · 验收知识库');
+    await page.getByPlaceholder('知识库名称', { exact: true }).fill('差旅与休假制度');
     await page.getByRole('button', { name: '创建', exact: true }).click();
     const nav = name => page.locator('nav button').filter({ hasText: name }).click();
     await nav('文档与片段');
@@ -69,13 +69,30 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     assert.equal(await page.locator('.step .running').count(), 0);
     assert.equal(await page.locator('.draft-box').count(), 0);
     await page.screenshot({ path: path.join(output, 'ui_recovery.png'), fullPage: true });
+    await page.getByRole('button', { name: '查看完整记录', exact: true }).click();
+    await page.locator('.el-drawer .trace-list').getByText('supervisor', { exact: true }).first().waitFor();
+    await page.screenshot({ path: path.join(output, 'ui_trace.png'), fullPage: true });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '新对话', exact: true }).click();
+    await page.locator('.chat-panel .el-select').nth(2).click();
+    await page.getByRole('option', { name: '引用报告', exact: true }).click();
+    await page.getByRole('button', { name: '出差报销申请需要几天内提交？ ↗', exact: true }).click();
+    await page.getByRole('button', { name: '发送 ↗', exact: true }).click();
+    await page.locator('.artifact-review').waitFor({ timeout: T });
+    assert.equal(await page.locator('.artifact-card').count(), 0);
+    await page.reload();
+    await page.locator('.artifact-review').waitFor({ timeout: T });
+    await page.screenshot({ path: path.join(output, 'ui_review.png'), fullPage: true });
+    await page.getByRole('button', { name: '确认保存', exact: true }).click();
+    await page.locator('.artifact-card').waitFor({ timeout: T });
+    assert.equal(await page.locator('.artifact-card').count(), 1);
     await nav('检索调试');
     await page.getByPlaceholder('输入查询，查看召回结果').fill('报销申请');
     await page.getByRole('button', { name: '运行检索', exact: true }).click();
     await page.getByRole('heading', { name: '最终证据上下文', exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'ui_retrieval.png'), fullPage: true });
     await nav('检索策略');
-    assert.equal(await page.getByRole('switch').count(), 7);
+    assert.equal(await page.getByRole('switch').count(), 8);
     await nav('质量评测');
     await page.getByRole('button', { name: '运行评测', exact: true }).click();
     await page.getByRole('heading', { name: '质量指标', exact: true }).waitFor({ timeout: T_LONG });
@@ -119,6 +136,9 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     await page.getByRole('button', { name: '保存测评样本', exact: true }).click();
     await page.getByText('人工标准答案已保存为测评样本', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'ui_feedback.png'), fullPage: true });
+    await page.getByRole('button', { name: '运行回归', exact: true }).click();
+    await page.getByText(/反馈回归 · /).waitFor({ timeout: T_LONG });
+    await page.getByText(/符合预期/).first().waitFor({ timeout: T_LONG });
     await nav('模型配置');
     await page.getByRole('button', { name: '测试三类模型', exact: true }).click();
     await page.getByText(/embedding_dimensions/).waitFor({ timeout: T });
@@ -136,13 +156,44 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     await page.getByRole('button', { name: '片段', exact: true }).click();
     await page.getByText('公司差旅政策规定，员工出差后必须在14天内提交报销申请。', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'ui_replacement.png'), fullPage: true });
+    const extra = [];
+    if (process.env.UI_OFFLINE_EXTRAS === '1') {
+      await page.locator('.sidebar-footer').filter({ hasText: '演示模式' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: '＋ 创建知识库', exact: true }).click();
+      await page.getByPlaceholder('知识库名称', { exact: true }).fill('项目手册');
+      await page.getByRole('button', { name: '创建', exact: true }).click();
+      await page.locator('.sidebar').getByText('项目手册', { exact: true }).waitFor();
+      await page.getByPlaceholder('新文档标签，可选，逗号分隔').fill('产品');
+      const [upload] = await Promise.all([page.waitForEvent('filechooser'),
+        page.getByRole('button', { name: '＋ 上传文档', exact: true }).click()]);
+      await upload.setFiles(path.resolve(__dirname, '../examples/星河项目.md'));
+      await page.getByText('产品', { exact: true }).waitFor();
+      await page.getByText('ready', { exact: true }).waitFor({ timeout: T });
+      await nav('检索策略');
+      for (const title of ['自适应证据判断', '问题前缀筛选']) {
+        await page.locator('.switch-item').filter({ hasText: title }).locator('.el-switch').click();
+      }
+      await page.getByRole('button', { name: '保存策略' }).click();
+      await page.getByText('策略已保存', { exact: true }).waitFor();
+      await nav('知识问答');
+      await page.locator('.chat-panel .el-select').nth(1).click();
+      await page.getByRole('option', { name: 'Agent 循环', exact: true }).click();
+      await page.locator('.chat-panel textarea').fill('标签:产品 类型:md 文件:星河 星河项目的代号是什么？');
+      await page.getByRole('button', { name: '发送 ↗', exact: true }).click();
+      await page.locator('.message.assistant .answer-text').filter({ hasText: '青松' }).waitFor({ timeout: T });
+      await page.locator('.trace-list').getByText(/原文直判/).first().waitFor();
+      await page.locator('.trace-list').getByText(/标签 · 产品/).first().waitFor();
+      extra.push('structured_filter_scope', 'adaptive_grade_with_citations');
+    }
     assert.deepEqual(errors, []);
     const result = { passed: true, checks: ['registration', 'knowledge_base', 'sample_upload',
-      'ready_status', 'chat_final_answer_and_citations', 'retrieval_debug', 'seven_switches', 'evaluation_chart',
+      'ready_status', 'chat_final_answer_and_citations', 'retrieval_debug', 'eight_switches', 'evaluation_chart',
+      'supervisor_trace', 'review_after_refresh', 'feedback_regression', ...extra,
       'three_strategy_comparison', 'document_generated_dataset', 'application_creation_and_chat',
       'feedback_and_manual_dataset', 'model_connectivity_test', 'replacement_file_and_new_revision',
       'refresh_login_and_history', 'explicit_cancel_and_draft_cleanup', 'refresh_active_run_recovery', 'mocked_missing_judge_values_render'],
-      page_errors: errors, screenshots: ['ui_documents.png', 'ui_chat.png', 'ui_retrieval.png', 'ui_evaluation.png',
+      page_errors: errors, screenshots: ['ui_documents.png', 'ui_chat.png', 'ui_trace.png', 'ui_review.png', 'ui_retrieval.png', 'ui_evaluation.png',
         'ui_comparison.png', 'ui_applications.png', 'ui_feedback.png', 'ui_replacement.png', 'ui_recovery.png', 'ui_missing_judge.png'], mocked_checks: ['mocked_missing_judge_values_render'] };
     fs.writeFileSync(path.resolve(path.join(output, 'ui_e2e.json')), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result, null, 2));

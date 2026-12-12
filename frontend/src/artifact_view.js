@@ -6,6 +6,57 @@ export function mergeArtifacts(current = [], incoming = []) {
   return [...items.values()]
 }
 
+export const artifactNames = { chart: '图表', report: '报告', webpage: '网页' }
+
+export function applyRunArtifacts(message, state) {
+  message.artifacts = mergeArtifacts(message.artifacts, state.artifacts || [])
+  // The original done event can still say pending after a newer review was saved.
+  if (!message.artifact_review || message.artifact_review.status === 'pending') {
+    message.artifact_review = state.artifact_review ?? message.artifact_review ?? null
+  }
+}
+
+// Replay can continue after done with a decision made in a different tab.
+export function applyArtifactEvent(message, name, value) {
+  if (name === 'done') applyRunArtifacts(message, value)
+  if (name === 'artifact_review') applyRunArtifacts(message, { artifact_review: value })
+  if (name === 'artifact_ready') applyRunArtifacts(message, { artifacts: [value.artifact] })
+  if (name === 'artifact_unavailable') message.artifactWarning = value.reason
+}
+
+export function conversionTypes(message) {
+  const review = message.artifact_review
+  if (message.role !== 'assistant' || !message.run_id || message.provisional || message.rejected ||
+      !message.citations?.length || review?.status === 'pending') return []
+  return Object.keys(artifactNames).filter(type =>
+    !(review?.status === 'declined' && review.type === type) && !message.artifacts?.some(item => item.type === type))
+}
+
+export async function reviewArtifact(message, approved, request) {
+  if (message.artifact_review?.status !== 'pending' || typeof approved !== 'boolean') return
+  const result = await request(`/runs/${message.run_id}/artifact-review`, {
+    method: 'POST', body: { approved },
+  })
+  applyRunArtifacts(message, { artifact_review: result.artifact_review, artifacts: [result.artifact] })
+}
+
+export async function convertArtifact(message, type, request, confirm) {
+  if (!conversionTypes(message).includes(type)) return
+  try {
+    const action = await confirm(`将根据这条回答及其引用生成并保存${artifactNames[type]}。`, '确认生成成果', {
+      confirmButtonText: '确认保存', cancelButtonText: '取消',
+    })
+    if (action !== 'confirm' || !conversionTypes(message).includes(type)) return
+  } catch (reason) {
+    if (reason === 'cancel' || reason === 'close') return
+    throw reason
+  }
+  const item = await request(`/runs/${message.run_id}/artifacts`, {
+    method: 'POST', body: { type, confirmed: true },
+  })
+  message.artifacts = mergeArtifacts(message.artifacts, [item])
+}
+
 export function numericOption(group) {
   const points = (group.points || []).filter(p => typeof p.value === 'number' && Number.isFinite(p.value))
   return {

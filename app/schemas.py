@@ -24,6 +24,8 @@ class RetrievalConfig(StrictModel):
     rerank: bool = False
     parent_retrieval: bool = True
     metadata_filter: bool = True
+    structured_filters: bool = False
+    adaptive_grade: bool = False
     top_k: int = Field(8, ge=1, le=100)
     candidate_k: int = Field(16, ge=1, le=100)
     context_k: int = Field(8, ge=1, le=20)
@@ -68,6 +70,7 @@ class KBCreate(StrictModel):
 
 
 class MetadataFilter(StrictModel):
+    filename_contains: str = Field("", max_length=255)
     document_ids: list[str] = Field(default_factory=list, max_length=100)
     file_types: list[Literal["pdf", "docx", "xlsx", "md", "txt"]] = Field(
         default_factory=list, max_length=5
@@ -83,6 +86,7 @@ class QueryRequest(StrictModel):
 
 
 class ChatRequest(QueryRequest):
+    review_artifacts: StrictBool = False
     conversation_id: str | None = Field(None, max_length=36)
     mode: Literal["agent", "rag"] = "agent"
     application_id: str | None = Field(None, max_length=36)
@@ -550,10 +554,12 @@ class ChunkEdit(StrictModel):
 
 class EvaluationHistoryMessage(StrictModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=5000)
+    content: str = Field(min_length=1, max_length=20000)
 
 
 class EvaluationCase(StrictModel):
+    source_mode: Literal["agent", "rag"] | None = None
+    filters: MetadataFilter = Field(default_factory=MetadataFilter)
     question: str = Field(min_length=1, max_length=2000)
     reference_answer: str = Field(min_length=1, max_length=5000)
     reference_facts: list[str] = Field(default_factory=list, max_length=20)
@@ -619,10 +625,17 @@ class DatasetGenerate(StrictModel):
 
 
 class FeedbackDatasetInput(StrictModel):
+    answerable: StrictBool = True
     run_id: str = Field(min_length=1, max_length=36)
     name: str = Field("反馈人工订正测评集", min_length=1, max_length=120)
     reference_answer: str = Field(min_length=1, max_length=5000)
-    reference_facts: list[str] = Field(min_length=1, max_length=20)
+    reference_facts: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_facts(self):
+        if self.answerable and not any(fact.strip() for fact in self.reference_facts):
+            raise ValueError("可回答样本至少需要一条参考事实")
+        return self
 
 
 class GeneratedCase(StrictModel):

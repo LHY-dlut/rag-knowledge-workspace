@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     app_mode: Literal["demo", "production"] = "demo"
     model_provider: Literal["demo", "dashscope"] = "demo"
+    tool_transport: Literal["local", "mcp"] = "local"
+    answer_check_policy: Literal["strict", "light"] = "strict"
     business_db_url: str = "sqlite://data/business.sqlite3"
     vector_db_url: str = "sqlite://data/vectors.sqlite3"
     jwt_secret: SecretStr = SecretStr("local-demo-only-change-me-32-characters")
@@ -52,6 +54,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def production_checks(self):
+        if self.answer_check_policy == "light" and self.model_provider != "dashscope":
+            raise ValueError("Light Check 需要配置真实模型提供方 dashscope")
         if self.app_mode == "production":
             secret = self.jwt_secret.get_secret_value()
             if len(secret) < 32 or "demo" in secret or "change" in secret:

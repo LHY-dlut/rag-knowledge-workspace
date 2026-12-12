@@ -10,7 +10,10 @@ from langgraph.graph import END, START, StateGraph
 from app.check_protocol import answer_citation_coverage, answer_year_binding, check_retry_feedback
 from app.check_scope import validate_check_scope
 from app.evidence_protocol import bind_decision, evidence_spans, prepare_citations
+from app.mcp_tools import call_mcp_tool
+from app.metadata import direct_grade, parse_filters
 from app.models import AgentStep, Document, KnowledgeBase, PromptTemplate, ToolDefinition
+from app.observability import record_span
 from app.providers import CheckProtocolError, GradeProtocolError, ModelProvider
 from app.retrieval import AdvancedRetrieverPipeline
 from app.schemas import (
@@ -53,6 +56,11 @@ class GraphState(TypedDict, total=False):
     filters: MetadataFilter
     mode: Literal["agent", "rag"]
     route: Literal["knowledge", "calculator", "current_time"]
+    worker: str
+    reason: str
+    tool_transport: str
+    grade_policy: dict
+    applied_filters: dict
     tool_arguments: dict[str, Any]
     grade_retries: int
     check_retries: int
@@ -130,35 +138,83 @@ class RAGAgent:
         retriever: AdvancedRetrieverPipeline,
         *,
         check_policy: Literal["strict", "light"] = "strict",
+        tool_transport: Literal["local", "mcp"] = "local",
     ):
         if check_policy not in {"strict", "light"}:
             raise ValueError("Unknown check policy")
+        if tool_transport not in {"local", "mcp"}:
+            raise ValueError("未知工具传输方式")
+        self.tool_transport = tool_transport
         self.check_policy = check_policy
         self.provider, self.retriever = provider, retriever
+        retrieval = StateGraph(GraphState)
+        for name in ("rewrite", "retrieve", "grade"):
+            retrieval.add_node(name, self._wrap(name, getattr(self, name)))
+        retrieval.add_edge(START, "rewrite")
+        retrieval.add_edge("rewrite", "retrieve")
+        retrieval.add_edge("retrieve", "grade")
+        retrieval.add_edge("grade", END)
+
+        tools = StateGraph(GraphState)
+        tools.add_node("authorize", self._wrap("authorize", self.authorize))
+        tools.add_node("tool", self._wrap("tool", self.tool))
+        tools.add_edge(START, "authorize")
+        tools.add_edge("authorize", "tool")
+        tools.add_edge("tool", END)
+
         graph = StateGraph(GraphState)
-        for name in (
-            "route",
-            "rewrite",
-            "retrieve",
-            "grade",
-            "generate",
-            "check",
-            "fallback",
-            "tool",
-        ):
+        graph.add_node("route", self._wrap("route", self.prepare_route))
+        graph.add_node("retrieval_worker", retrieval.compile())
+        graph.add_node("tool_worker", tools.compile())
+        for name in ("supervisor", "generate", "check", "fallback"):
             graph.add_node(name, self._wrap(name, getattr(self, name)))
         graph.add_edge(START, "route")
+        graph.add_edge("route", "supervisor")
         graph.add_conditional_edges(
-            "route", lambda s: "rewrite" if s["route"] == "knowledge" else "tool"
+            "supervisor",
+            lambda state: state["worker"],
+            ["retrieval_worker", "tool_worker", "generate", "fallback"],
         )
-        graph.add_edge("rewrite", "retrieve")
-        graph.add_edge("retrieve", "grade")
-        graph.add_conditional_edges("grade", self._after_grade)
+        graph.add_edge("retrieval_worker", "supervisor")
+        graph.add_edge("tool_worker", END)
         graph.add_edge("generate", "check")
         graph.add_conditional_edges("check", self._after_check)
         graph.add_edge("fallback", END)
-        graph.add_edge("tool", END)
         self.graph = graph.compile()
+
+    async def prepare_route(self, state: GraphState):
+        config = RetrievalConfig.model_validate(state["kb"].config)
+        query, filters = state["query"], state["filters"]
+        if config.structured_filters:
+            query, filters = parse_filters(query, filters)
+        constraints = filters.model_dump(exclude_defaults=True)
+        if constraints:
+            # A scoped search must not be delegated to a calculator or clock.
+            return {
+                "query": query,
+                "filters": filters,
+                "applied_filters": constraints,
+                "route": "knowledge",
+            }
+        return await self.route(state)
+
+    async def supervisor(self, state: GraphState):
+        """Dispatch once per decision. Workers cannot increase their retry budgets."""
+        if state["route"] != "knowledge":
+            return {"worker": "tool_worker", "reason": "校验工具权限与参数"}
+        if "grade" not in state:
+            return {"worker": "retrieval_worker", "reason": "在授权资料中查找依据"}
+        action = self._after_grade(state)
+        if action == "generate":
+            return {"worker": "generate", "reason": "已找到可引用的证据"}
+        if action == "rewrite":
+            return {"worker": "retrieval_worker", "reason": "证据不足，重新检查检索计划"}
+        return {"worker": "fallback", "reason": "证据不足，停止重试"}
+
+    def _after_grade(self, state: GraphState):
+        if state["grade"].passed:
+            return "generate"
+        return "rewrite" if state["grade_retry_allowed"] else "fallback"
 
     def _wrap(self, name, function):
         async def node(state: GraphState):
@@ -190,6 +246,7 @@ class RAGAgent:
                 }
             )
             started = time.perf_counter()
+            status = "failed"
             try:
                 update = await function(state)
                 output = self._summary(update)
@@ -210,6 +267,7 @@ class RAGAgent:
                         },
                     }
                 )
+                status = "completed"
                 return {**update, "step_ordinal": ordinal}
             except BaseException as exc:
                 await AgentStep.filter(id=step.id).update(
@@ -218,6 +276,14 @@ class RAGAgent:
                     output_summary={"error_type": type(exc).__name__},
                 )
                 raise
+            finally:
+                await record_span(
+                    run_id=state["run_id"],
+                    node=name,
+                    ordinal=ordinal,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000),
+                    status=status,
+                )
 
         return node
 
@@ -270,16 +336,30 @@ class RAGAgent:
             return {"route": "knowledge", "standalone_query": query}
         raise ValueError("模型选择了未注册的工具")
 
-    async def tool(self, state: GraphState):
-        if state["route"] == "current_time":
-            return {
-                "answer": "当前系统时间：" + current_time(**state["tool_arguments"]),
-                "rejected": False,
-            }
+    async def authorize(self, state: GraphState):
+        name = state["route"]
+        schema = {"current_time": ClockArguments, "calculator": CalculatorArguments}.get(name)
+        if schema is None or await ToolDefinition.exists(
+            owner_id=state["owner_id"], name=name, enabled=False
+        ):
+            raise ValueError("工具未注册或已停用")
         return {
-            "answer": "计算结果：" + calculate(state["tool_arguments"]["expression"]),
-            "rejected": False,
+            "tool_arguments": schema.model_validate(state["tool_arguments"]).model_dump(),
+            "tool_transport": self.tool_transport,
         }
+
+    async def tool(self, state: GraphState):
+        name, arguments = state["route"], state["tool_arguments"]
+        if self.tool_transport == "mcp":
+            result = await call_mcp_tool(name, arguments)
+        elif name == "current_time":
+            result = current_time(**arguments)
+        elif name == "calculator":
+            result = calculate(**arguments)
+        else:
+            raise ValueError("工具未注册")
+        prefix = "当前系统时间：" if name == "current_time" else "计算结果："
+        return {"answer": prefix + result, "rejected": False, "tool_transport": self.tool_transport}
 
     async def rewrite(self, state: GraphState):
         config = RetrievalConfig.model_validate(state["kb"].config)
@@ -392,6 +472,43 @@ class RAGAgent:
 
     async def grade(self, state: GraphState):
         sources = [s.model_dump() for s in state["retrieval"].sources]
+        config = RetrievalConfig.model_validate(state["kb"].config)
+        query = state.get("standalone_query", state["query"])
+        # Do not assume a rewritten query preserved all original constraints.
+        if (
+            config.adaptive_grade
+            and state["mode"] == "agent"
+            and not state.get("grade_retries")
+            and query == state["query"]
+            and not state.get("history")
+            and config.parent_retrieval
+            and len(sources) == 1
+            and all(
+                c.parent_id == sources[0]["parent_id"] and c.id in sources[0]["child_ids"]
+                for c in state["retrieval"].candidates
+            )
+            and all(
+                c["parent_id"] == sources[0]["parent_id"]
+                for c in state["retrieval"].diagnostics.get("fused_candidates", [])
+            )
+            and all(
+                c["parent_id"] == sources[0]["parent_id"]
+                for ranking in state["retrieval"].diagnostics.get("rankings", [])
+                for c in ranking["candidates"]
+            )
+        ):
+            exact = direct_grade(query, sources)
+            if exact is not None:
+                exact, protocol = bind_decision(exact, sources)
+                if exact.passed and protocol["passed"]:
+                    return {
+                        "grade": exact,
+                        "grade_protocol": protocol,
+                        "grade_policy": {"decision": "direct", "reason": exact.reason},
+                        "feedback": "",
+                        "protocol_feedback": "",
+                        "grade_retry_allowed": False,
+                    }
         invalid_response = False
         if not any(s["content"].strip() for s in sources):
             judgment = GradeDecision(
@@ -432,6 +549,10 @@ class RAGAgent:
         )
         update = {
             "grade": judgment,
+            "grade_policy": {
+                "decision": "model" if any(s["content"].strip() for s in sources) else "empty",
+                "reason": judgment.reason,
+            },
             "feedback": "" if judgment.passed else judgment.reason,
             "grade_protocol": protocol,
             "protocol_feedback": protocol.get("retry_feedback", judgment.reason)
@@ -449,7 +570,9 @@ class RAGAgent:
             }
         if binding is not None:
             update["grade_binding"] = binding
-        limit = RetrievalConfig.model_validate(state["kb"].config).grade_retry_limit
+        # Rewriting the question cannot make a document eligible under a fixed filter.
+        empty_scope = state["retrieval"].diagnostics.get("reason") == "no_ready_documents"
+        limit = 0 if config.adaptive_grade and empty_scope else config.grade_retry_limit
         allowed = (
             not judgment.passed
             and state["mode"] == "agent"
@@ -459,11 +582,6 @@ class RAGAgent:
         if allowed:
             update["grade_retries"] = state.get("grade_retries", 0) + 1
         return update
-
-    def _after_grade(self, state: GraphState):
-        if state["grade"].passed:
-            return "generate"
-        return "rewrite" if state["grade_retry_allowed"] else "fallback"
 
     async def generate(self, state: GraphState):
         writer = get_stream_writer()

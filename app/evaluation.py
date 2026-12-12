@@ -8,7 +8,7 @@ from app.agent import GraphState, RAGAgent, citation_check
 from app.evaluation_metrics import summarize_results
 from app.models import AgentRun, EvaluationRun, KnowledgeBase
 from app.providers import ModelProvider, tokenize
-from app.schemas import EvaluationCase, MetadataFilter, StrictModel
+from app.schemas import EvaluationCase, StrictModel
 
 
 class JudgeCounts(StrictModel):
@@ -74,7 +74,7 @@ async def run_evaluation(
             "kb": kb,
             "query": case.question,
             "history": [message.model_dump() for message in case.history],
-            "filters": MetadataFilter(),
+            "filters": case.filters,
             "mode": mode,
             "grade_retries": 0,
             "check_retries": 0,
@@ -192,6 +192,8 @@ async def run_evaluation(
             }
             result = {
                 "question": case.question,
+                "answerable": case.answerable,
+                "decision_correct": case.answerable != state["rejected"],
                 "history": [message.model_dump() for message in case.history],
                 "answer": answer,
                 "sources": sources,
@@ -245,6 +247,8 @@ async def run_evaluation(
             results.append(
                 {
                     "question": case.question,
+                    "answerable": case.answerable,
+                    "decision_correct": None,
                     "status": "missing",
                     "error_type": type(exc).__name__,
                     "metrics": missing,

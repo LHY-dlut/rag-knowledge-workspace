@@ -35,3 +35,10 @@ export function graphP95Text(evaluation) {
   const duration = evaluation?.latency?.graph?.p95_ms
   return typeof duration === 'number' && Number.isFinite(duration) ? `${(duration / 1000).toFixed(2)} s` : '未记录'
 }
+
+export function decisionText(row) {
+  const expected = row.answerable === true ? '应作答' : row.answerable === false ? '应拒答' : '未标注'
+  const actual = row.metrics?.rejected === true ? '拒答' : row.metrics?.rejected === false ? '已作答' : '未完成'
+  const match = row.decision_correct === true ? '符合预期' : row.decision_correct === false ? '不符预期' : '未判定'
+  return `${expected} / ${actual} · ${match}`
+}

@@ -165,15 +165,17 @@ class ChatWorker:
             if key in snapshot:
                 state[key] = snapshot[key]
         async with asyncio.timeout(self.settings.chat_run_timeout_seconds):
-            async for mode, update in self.agent.graph.astream(
+            async for namespace, mode, update in self.agent.graph.astream(
                 state,
                 config={"recursion_limit": 64},
                 stream_mode=["custom", "updates"],
+                subgraphs=True,
                 version="v1",
             ):
                 if mode == "custom":
                     await self._append(run.id, update["event"], update["data"])
-                else:
+                elif not namespace:
+                    # Child steps are visible live; only merge the worker's final handoff.
                     for delta in update.values():
                         state.update(delta)
         answer, rejected = state.get("answer", FALLBACK_ANSWER), state.get("rejected", True)
@@ -186,9 +188,12 @@ class ChatWorker:
         )
         # Lock evidence and conversation through the business commit, preventing
         # reindex/cancel/takeover between validation and accepted-history publication.
+        review_required = snapshot.get("review_artifacts", False)
         async with artifact_transaction(
             self.settings,
-            enabled=snapshot.get("output_type", "answer") != "answer" and not rejected,
+            enabled=snapshot.get("output_type", "answer") != "answer"
+            and not rejected
+            and not review_required,
         ) as (conn, pending_files):
             documents = (
                 await Document.filter(
@@ -226,8 +231,22 @@ class ChatWorker:
             if any(live.get(s["document_id"]) != s["document_revision"] for s in citations):
                 answer, citations, rejected = "回答期间资料发生变化，请重新提问。", [], True
             artifact = None
+            review = None
             output_type = snapshot.get("output_type", "answer")
-            if output_type != "answer" and not rejected:
+            if output_type != "answer" and not rejected and review_required:
+                # Finish this run and release the worker. The decision survives a page reload.
+                if citations and state.get("check") and state["check"].passed:
+                    review = {"type": output_type, "status": "pending"}
+                    current.request_snapshot = {**snapshot, "artifact_review": review}
+                    await journal(current, "artifact_review", review, conn)
+                else:
+                    await journal(
+                        current,
+                        "artifact_unavailable",
+                        {"type": output_type, "reason": "生成成果需要有引用的核验回答"},
+                        conn,
+                    )
+            elif output_type != "answer" and not rejected:
                 artifact_started = time.perf_counter()
                 try:
                     check = state.get("check")
@@ -298,6 +317,7 @@ class ChatWorker:
                     "citations",
                     "grade_retries",
                     "check_retries",
+                    "request_snapshot",
                     "elapsed_ms",
                     "lease_until",
                 ],
@@ -317,7 +337,10 @@ class ChatWorker:
             await journal(current, "draft_reset", {"reason": "最终答案已提交"}, conn)
             for i in range(0, len(answer), 24):
                 await journal(
-                    current, "token", {"text": answer[i : i + 24], "verified": not rejected}, conn
+                    current,
+                    "token",
+                    {"text": answer[i : i + 24], "verified": not rejected and bool(citations)},
+                    conn,
                 )
             await journal(current, "citations", {"sources": citations}, conn)
             await journal(
@@ -330,6 +353,7 @@ class ChatWorker:
                     "grade_retries": current.grade_retries,
                     "check_retries": current.check_retries,
                     "artifacts": [artifact] if artifact else [],
+                    "artifact_review": review,
                 },
                 conn,
             )

@@ -79,14 +79,19 @@ class AdvancedRetrieverPipeline:
         docs = await Document.filter(owner_id=owner_id, kb_id=kb.id, status="ready").all()
         if any(d.embedding_fingerprint != self.provider.fingerprint for d in docs):
             raise ValueError("Embedding 模型已改变，请重新索引全部文档后再检索")
-        if config.metadata_filter:
-            docs = [
-                d
-                for d in docs
-                if (not filters.document_ids or d.id in filters.document_ids)
-                and (not filters.file_types or d.file_type in filters.file_types)
-                and (not filters.tags or set(filters.tags) <= set(d.tags))
-            ]
+        # Explicit restrictions always apply, even when query parsing is disabled.
+        tags = set(filters.tags)
+        filename = filters.filename_contains.casefold()
+
+        def matches(doc: Document) -> bool:
+            return (
+                (not filters.document_ids or doc.id in filters.document_ids)
+                and (not filters.file_types or doc.file_type in filters.file_types)
+                and (not tags or tags.issubset(doc.tags))
+                and (not filename or filename in doc.filename.casefold())
+            )
+
+        docs = [d for d in docs if matches(d)]
         doc_ids = sorted(d.id for d in docs)
         document_map = {d.id: d for d in docs}
         if not doc_ids:
@@ -102,7 +107,14 @@ class AdvancedRetrieverPipeline:
         sparse_task = (
             asyncio.create_task(
                 self._sparse_index(
-                    (owner_id, kb.id, kb.revision, tuple(doc_ids), self.provider.fingerprint),
+                    (
+                        owner_id,
+                        kb.id,
+                        kb.revision,
+                        # A run can retain an older KB snapshot across document edits.
+                        tuple((i, document_map[i].index_revision) for i in doc_ids),
+                        self.provider.fingerprint,
+                    ),
                     owner_id,
                     kb.id,
                     doc_ids,
@@ -254,11 +266,11 @@ class AdvancedRetrieverPipeline:
             )
         # Recheck publication state after I/O: deletion/reindex during retrieval
         # must not make stale BM25 cache entries visible.
-        live = dict(
-            await Document.filter(id__in=doc_ids, owner_id=owner_id, status="ready").values_list(
-                "id", "index_revision"
-            )
-        )
+        published = Document.filter(id__in=doc_ids, owner_id=owner_id, kb_id=kb.id, status="ready")
+        if filename or tags or filters.file_types:
+            live = {d.id: d.index_revision for d in await published.all() if matches(d)}
+        else:
+            live = dict(await published.values_list("id", "index_revision"))
         sources = [s for s in sources if live.get(s.document_id) == s.document_revision]
         return RetrievalResult(
             candidates=[

@@ -25,6 +25,7 @@ from app.evaluation_metrics import summarize_results
 from app.ingestion import IngestionService, IngestionWorker
 from app.management import owned_application
 from app.management import router as management_router
+from app.metadata import parse_filters
 from app.models import (
     AgentRun,
     AgentStep,
@@ -99,7 +100,12 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
         app.state.settings, app.state.provider, app.state.store = settings, provider, store
         app.state.retriever, app.state.agent, app.state.worker = (
             retriever,
-            RAGAgent(provider, retriever),
+            RAGAgent(
+                provider,
+                retriever,
+                check_policy=settings.answer_check_policy,
+                tool_transport=settings.tool_transport,
+            ),
             worker,
         )
         local_workers = (
@@ -383,6 +389,11 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
         from app.schemas import RewriteDecision
 
         config = RetrievalConfig.model_validate(kb.config)
+        if config.structured_filters:
+            try:
+                body.query, body.filters = parse_filters(body.query, body.filters)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
         rewrite = RewriteDecision(standalone_query=body.query, queries=[body.query])
         if config.query_rewrite or config.multi_query or config.hyde:
             rewrite = await request.app.state.provider.structured(
@@ -432,8 +443,15 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
             .order_by("created_at")
             .values("role", "content", "citations", "run_id")
         )
+        reviews = {
+            run.id: run.request_snapshot.get("artifact_review")
+            for run in await AgentRun.filter(
+                conversation_id=conversation_id, owner_id=user.id
+            ).only("id", "request_snapshot")
+        }
         for item in items:
             if item["role"] == "assistant":
+                item["artifact_review"] = reviews.get(item["run_id"])
                 item["artifacts"] = await list_artifacts(user.id, item["run_id"])
         return ok(items)
 
@@ -445,6 +463,11 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
             application = await owned_application(body.application_id, user.id, kb.id)
             kb = effective_kb(kb, application.strategy)
             mode = application.mode
+        if kb.config.get("structured_filters"):
+            try:
+                parse_filters(body.query, body.filters)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
         if body.conversation_id:
             conversation = await Conversation.get_or_none(
                 id=body.conversation_id,
@@ -492,6 +515,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
                 "filters": body.filters.model_dump(),
                 "mode": mode,
                 "output_type": body.output_type,
+                "review_artifacts": body.review_artifacts,
             }
             if application:
                 snapshot.update(
@@ -602,6 +626,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
                 "rejected": rejected if isinstance(rejected, bool) else None,
                 "citations": run.citations,
                 "artifacts": await list_artifacts(user.id, run.id),
+                "artifact_review": run.request_snapshot.get("artifact_review"),
                 "grade_retries": run.grade_retries,
                 "check_retries": run.check_retries,
                 "error": run.error,
