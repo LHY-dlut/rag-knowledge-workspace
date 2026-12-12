@@ -57,28 +57,59 @@ export async function convertArtifact(message, type, request, confirm) {
   message.artifacts = mergeArtifacts(message.artifacts, [item])
 }
 
+const chartFont = 'system-ui, PingFang SC, Microsoft YaHei, sans-serif'
+const chartTooltip = {
+  renderMode: 'richText', confine: true, backgroundColor: '#fff', borderColor: '#e3e8f1',
+  textStyle: { color: '#17233c', fontFamily: chartFont, fontSize: 12 },
+}
+
 export function numericOption(group) {
   const points = (group.points || []).filter(p => typeof p.value === 'number' && Number.isFinite(p.value))
   return {
-    tooltip: { trigger: 'axis', renderMode: 'richText' },
-    grid: { top: 20, right: 30, bottom: 160, left: 65 },
-    xAxis: { type: 'category', data: points.map(p => p.label), axisLabel: { rotate: 20, width: 160, overflow: 'break' } },
-    yAxis: { type: 'value', name: String(group.unit), min: Math.min(0, ...points.map(p => p.value)) },
-    series: [{ type: 'bar', data: points.map(p => p.value), label: { show: true, position: 'top' },
-      itemStyle: { color: '#42816e', borderRadius: [5, 5, 0, 0] } }],
+    textStyle: { fontFamily: chartFont, color: '#66738a' },
+    tooltip: { ...chartTooltip, trigger: 'axis', axisPointer: { type: 'shadow', shadowStyle: { color: '#eef2ff' } } },
+    grid: { top: 38, right: 14, bottom: 84, left: 54 },
+    xAxis: {
+      type: 'category', data: points.map(p => p.label),
+      axisTick: { show: false }, axisLine: { lineStyle: { color: '#cbd3e3' } },
+      axisLabel: {
+        interval: 0, color: '#526078', margin: 24, width: 100, height: 51,
+        lineHeight: 17, overflow: 'breakAll', lineOverflow: 'truncate',
+      },
+    },
+    yAxis: {
+      type: 'value', name: String(group.unit), min: Math.min(0, ...points.map(p => p.value)),
+      nameTextStyle: { color: '#66738a' }, axisLabel: { color: '#66738a' },
+      splitLine: { lineStyle: { color: '#e3e8f1', type: 'dashed' } },
+    },
+    series: [{
+      type: 'bar', data: points.map(p => p.value), barMaxWidth: 46,
+      label: { show: true, position: 'outside', color: '#17233c', fontWeight: 600 },
+      itemStyle: { color: '#5068d6', borderRadius: [5, 5, 0, 0] },
+      emphasis: { itemStyle: { color: '#3e56cf' } },
+    }],
   }
 }
 
 export function graphOption(graph) {
   const nodes = (graph.nodes || []).map(n => ({ id: String(n.id), name: String(n.name),
-    symbolSize: n.category === 'source' ? 42 : 26,
-    itemStyle: { color: n.category === 'source' ? '#42816e' : '#466fa1' } }))
+    symbolSize: n.category === 'source' ? 32 : 20,
+    itemStyle: { color: n.category === 'source' ? '#3e56cf' : '#147e66', borderColor: '#fff', borderWidth: 2 } }))
   const ids = new Set(nodes.map(n => n.id))
   const links = (graph.edges || []).filter(e => ids.has(String(e.source)) && ids.has(String(e.target)))
     .map(e => ({ source: String(e.source), target: String(e.target) }))
-  return { tooltip: { renderMode: 'richText' }, series: [{ type: 'graph', layout: 'force',
-    data: nodes, links, roam: true, force: { repulsion: 200, edgeLength: 130 },
-    label: { show: true, width: 180, overflow: 'truncate' }, edgeSymbol: ['none', 'arrow'] }] }
+  return {
+    textStyle: { fontFamily: chartFont },
+    tooltip: { ...chartTooltip },
+    series: [{
+      type: 'graph', layout: 'force', data: nodes, links, roam: true,
+      force: { repulsion: 180, edgeLength: 96, gravity: 0.18 },
+      label: { show: true, position: 'bottom', width: 120, color: '#17233c', overflow: 'truncate' },
+      lineStyle: { color: '#899ac9', width: 1.5, opacity: 0.75 },
+      edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 7,
+      emphasis: { focus: 'adjacency' },
+    }],
+  }
 }
 
 export async function downloadArtifact(item, token) {

@@ -1,6 +1,13 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  ArrowRight, ChatDotRound, ChatLineRound, Clock, Close, Collection,
+  CopyDocument, Cpu, DataAnalysis, Document, EditPen, Expand, Files, FolderOpened,
+  Grid, Link, Lock, Operation, Plus, Position, Search, SetUp, SwitchButton, User,
+} from '@element-plus/icons-vue'
+import CitedAnswer from './CitedAnswer.vue'
+import InkLandscape from './InkLandscape.vue'
 import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
@@ -20,7 +27,7 @@ echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 // Tab-scoped session restores login after refresh; passwords are never persisted.
 const token = ref(sessionStorage.getItem('rag-token') || ''), username = ref(sessionStorage.getItem('rag-user') || ''), password = ref(''), authBusy = ref(false)
 const page = ref('chat'), kbs = ref([]), selectedId = ref(''), docs = ref([]), busy = ref(false)
-const newKbName = ref(''), kbDialog = ref(false), health = ref({ provider: 'demo', mode: 'demo' })
+const newKbName = ref(''), kbDialog = ref(false), health = ref({})
 const kb = computed(() => kbs.value.find(item => item.id === selectedId.value))
 const config = ref({}), chunkDialog = ref(false), chunks = ref([]), editChunk = ref(null)
 const query = ref(''), chatMessages = ref([]), conversationId = ref(null), conversations = ref([])
@@ -50,11 +57,72 @@ function clearFilters() {
   selectedDocs.value = []; fileTypes.value = []; tagsFilter.value = ''; filenameFilter.value = ''
 }
 const nav = [
-  ['chat', '知识问答', '01'], ['documents', '文档与片段', '02'], ['retrieval', '检索调试', '03'],
-  ['strategy', '检索策略', '04'], ['applications', '应用管理', '05'], ['tools', '工具与提示词', '06'],
-  ['evaluation', '质量评测', '07'], ['feedback', '对话反馈', '08'], ['models', '模型配置', '09'],
+  { id: 'chat', label: '知识问答', icon: ChatLineRound, group: '工作空间', note: '在当前知识库中提问，展开引用核对原文。' },
+  { id: 'documents', label: '文档与片段', icon: Files, note: '管理资料、查看原文片段，或更新已有文档。' },
+  { id: 'retrieval', label: '检索调试', icon: Search, note: '对比检索结果，查看哪些内容进入了回答上下文。' },
+  { id: 'strategy', label: '检索策略', icon: Operation, group: '配置', note: '调整查询、召回、重排与分块方式。' },
+  { id: 'applications', label: '应用管理', icon: Grid, note: '为不同场景设置独立的问答方式和提示词。' },
+  { id: 'tools', label: '工具与提示词', icon: SetUp, note: '选择可用工具，定义回答的语气和格式。' },
+  { id: 'models', label: '模型配置', icon: Cpu, note: '查看模型参数，检查各项服务是否可用。' },
+  { id: 'evaluation', label: '质量评测', icon: DataAnalysis, group: '分析', note: '比较检索策略，核对回答质量与耗时。' },
+  { id: 'feedback', label: '对话反馈', icon: ChatDotRound, note: '从反馈中整理问题，留给下一次回归。' },
 ]
-const title = computed(() => nav.find(n => n[0] === page.value)?.[1])
+const currentPage = computed(() => nav.find(item => item.id === page.value))
+const readyDocs = computed(() => docs.value.filter(doc => doc.status === 'ready'))
+const suggestions = computed(() => {
+  const names = readyDocs.value.map(doc => doc.filename).join(' ')
+  if (names.includes('差旅')) return ['出差报销申请需要几天内提交？', '住宿费每晚最多能报销多少？', '报销需要准备哪些材料？']
+  if (names.includes('星河')) return ['星河项目的代号是什么？']
+  if (names.includes('售后')) return ['申请换货需要哪些材料？', '维修中心多久能完成初检？']
+  if (names.includes('技术手册')) return ['X10 的保修期有多长？', 'X10 无法开机时该如何处理？']
+  return ['这份资料主要讲了什么？', '文档中有哪些重要的时间节点？']
+})
+const compactQuery = window.matchMedia('(max-width: 960px)')
+const narrow = ref(compactQuery.matches), menuOpen = ref(false)
+const menuTrigger = ref(null), menuClose = ref(null), messageBox = ref(null), questionInput = ref(null)
+const followAnswer = ref(true)
+function closeMenu() {
+  if (!menuOpen.value) return
+  menuOpen.value = false
+  nextTick(() => menuTrigger.value?.focus({ preventScroll: true }))
+}
+function openMenu() {
+  menuOpen.value = true
+  nextTick(() => menuClose.value?.focus({ preventScroll: true }))
+}
+function navigate(id) {
+  page.value = id
+  closeMenu()
+  window.scrollTo(0, 0)
+}
+function resizeWorkspace() {
+  narrow.value = compactQuery.matches
+  if (!narrow.value) menuOpen.value = false
+  if (chartEl.value) nextTick(() => chart?.resize())
+}
+function newKnowledgeBase() {
+  closeMenu()
+  kbDialog.value = true
+}
+function useQuestion(text) {
+  query.value = text
+  questionInput.value?.focus()
+}
+async function copyAnswer(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制回答')
+  } catch { ElMessage.warning('无法访问剪贴板，请选中文字复制') }
+}
+function trackScroll({ target }) {
+  followAnswer.value = target.scrollHeight - target.scrollTop - target.clientHeight < 65
+}
+function scrollMessages() {
+  const el = messageBox.value
+  if (el && followAnswer.value) el.scrollTop = el.scrollHeight
+}
+watch([conversationId, () => chatMessages.value.at(-1)?.content, () => chatMessages.value.length, draft, sending], scrollMessages, { flush: 'post' })
+watch([page, token], () => { document.title = token.value ? currentPage.value.label + ' · 墨索 InkSeek' : '墨索 InkSeek · 文档问答工作台' }, { immediate: true })
 const switches = [
   ['query_rewrite', '指代消解', '结合历史补全当前问题'], ['multi_query', '多查询扩展', '使用不同问法扩大召回'],
   ['hyde', 'HyDE', '生成假设文本辅助向量召回'], ['hybrid', '混合检索', '向量与 BM25 双路融合'],
@@ -71,9 +139,16 @@ const numeric = [
   ['child_overlap', '子块重叠字符', 0, 200], ['grade_retry_limit', '重新检索次数', 0, 3],
   ['check_retry_limit', '答案重写次数', 0, 2],
 ]
-function request(path, options = {}) { return scopedApi(path, { ...options, getToken: () => token.value }) }
+async function request(path, options = {}) {
+  const selection = libraryRevision
+  const result = await scopedApi(path, { ...options, getToken: () => token.value })
+  if (selection !== libraryRevision) throw new DOMException('已切换知识库', 'AbortError')
+  return result
+}
 function error(e) { if (e.name !== 'AbortError') ElMessage.error(e.message || String(e)) }
 async function auth(register = false) {
+  if (authBusy.value) return
+  if (!username.value.trim() || !password.value) return ElMessage.warning('请输入用户名和密码')
   authBusy.value = true
   try {
     const result = await api(`/auth/${register ? 'register' : 'login'}`, {
@@ -97,20 +172,20 @@ async function createKb() {
     await loadKbs(); selectedId.value = result.id; kbDialog.value = false; newKbName.value = ''
   } catch (e) { error(e) }
 }
-async function loadDocs() {
+// A slow response must not repopulate lists after switching libraries or applications.
+const listRequests = new Map()
+async function loadList(target, path) {
   if (!selectedId.value || !token.value) return
-  docs.value = await request(`/knowledge-bases/${selectedId.value}/documents`)
+  const stamp = Symbol()
+  listRequests.set(target, stamp)
+  const items = await request(path)
+  if (listRequests.get(target) === stamp) target.value = items
 }
-async function loadConversations() { conversations.value = await request(`/conversations?kb_id=${selectedId.value}&application_id=${selectedApplication.value}`) }
-async function loadApplications() { applications.value = await request(`/applications?kb_id=${selectedId.value}`) }
-async function loadFeedback() {
-  const id = selectedId.value, items = await request(`/feedback?kb_id=${id}`)
-  if (id === selectedId.value) feedbackItems.value = items
-}
-async function loadDatasets() {
-  const id = selectedId.value, items = await request(`/datasets?kb_id=${id}`)
-  if (id === selectedId.value) datasets.value = items
-}
+function loadDocs() { return loadList(docs, `/knowledge-bases/${selectedId.value}/documents`) }
+function loadConversations() { return loadList(conversations, `/conversations?kb_id=${selectedId.value}&application_id=${selectedApplication.value}`) }
+function loadApplications() { return loadList(applications, `/applications?kb_id=${selectedId.value}`) }
+function loadFeedback() { return loadList(feedbackItems, `/feedback?kb_id=${selectedId.value}`) }
+function loadDatasets() { return loadList(datasets, `/datasets?kb_id=${selectedId.value}`) }
 async function loadModelStatus() { modelStatus.value = await request('/models') }
 function applicationDialog(item = null) {
   appForm.value = item ? { ...item } : { kb_id: selectedId.value, name: '', description: '', strategy: 'hybrid', mode: 'rag',
@@ -197,6 +272,8 @@ function resetConversation() {
 function freshConversation() { resetConversation(); rememberConversation() }
 async function openConversation(id) {
   if (sending.value) return
+  followAnswer.value = true
+  if (narrow.value) window.scrollTo(0, 0)
   const load = ++conversationLoad
   try {
     const item = conversations.value.find(c => c.id === id)
@@ -218,6 +295,7 @@ async function openConversation(id) {
 async function send(resume = null) {
   if (!resume?.run_id) resume = null
   if ((!resume && !query.value.trim()) || sending.value || !selectedId.value) return
+  followAnswer.value = true
   conversationLoad++
   const text = resume?.query || query.value.trim(); query.value = ''; sending.value = true; draft.value = ''; steps.value = []
   chatMessages.value.push({ role: 'user', content: text })
@@ -279,14 +357,21 @@ async function cancelChat() {
   catch (e) { error(e) }
 }
 function logout() {
-  controller?.abort(); token.value = ''; selectedId.value = ''; kbs.value = []
+  controller?.abort()
   clearWorkspace(sessionStorage, username.value)
   sessionStorage.removeItem('rag-token'); sessionStorage.removeItem('rag-user')
+  token.value = ''
+  // Discard unsent drafts, open editors and cached results before the next login.
+  window.location.reload()
 }
 async function debug() {
+  const id = selectedId.value
   debugBusy.value = true
-  try { debugResult.value = await request('/retrieval/debug', { method: 'POST',
-    body: { kb_id: selectedId.value, query: debugQuery.value, strategy: debugStrategy.value, filters: filters.value } }) }
+  try {
+    const result = await request('/retrieval/debug', { method: 'POST',
+      body: { kb_id: id, query: debugQuery.value, strategy: debugStrategy.value, filters: filters.value } })
+    if (selectedId.value === id) debugResult.value = result
+  }
   catch (e) { error(e) } finally { debugBusy.value = false }
 }
 async function saveStrategy() {
@@ -343,7 +428,7 @@ async function generateDataset() {
     ElMessage.success('已生成 5 条带原文出处的样本，请人工复核标准答案')
   } catch (e) { error(e) } finally { evalBusy.value = false }
 }
-async function loadEvaluations() { evaluationHistory.value = await request(`/evaluations?kb_id=${selectedId.value}`) }
+function loadEvaluations() { return loadList(evaluationHistory, `/evaluations?kb_id=${selectedId.value}`) }
 async function showEvaluation(id) {
   try {
     const result = await request(`/evaluations/${id}`)
@@ -355,10 +440,10 @@ async function drawChart() {
   chart?.dispose(); chart = echarts.init(chartEl.value)
   const scores = qualityMetrics.map(([key, label]) => ({ label, ...qualitySummary(evaluation.value, key) }))
   const labels = scores.map(score => `${score.label}（n=${score.n ?? '未记录'}）`)
-  chart.setOption({ grid: { top: 12, right: 24, bottom: 30, left: 185 }, tooltip: {},
+  chart.setOption({ grid: { top: 12, right: 16, bottom: 30, left: 12 }, tooltip: {},
     xAxis: { type: 'value', min: 0, max: 1 }, yAxis: { type: 'category', data: labels, inverse: true },
     series: [{ type: 'bar', data: scores.map(score => score.value),
-      barWidth: 20, itemStyle: { color: '#42816e', borderRadius: [0, 5, 5, 0] } }],
+      barWidth: 16, itemStyle: { color: '#4962d8', borderRadius: [0, 5, 5, 0] } }],
   })
 }
 async function showTrace(id) {
@@ -369,25 +454,50 @@ async function showTrace(id) {
     trace.value = run; traceDialog.value = true
   } catch (e) { error(e) }
 }
-watch(selectedId, async () => {
+// Keep unfinished edits in memory and only restore them in their original library.
+const draftsByLibrary = new Map()
+const defaultCases = evaluationCases.value
+const defaultDatasetName = datasetName.value
+let libraryRevision = 0
+watch(selectedId, async (id, previous) => {
+  const revision = ++libraryRevision
+  if (previous) draftsByLibrary.set(previous, {
+    query: query.value, debugQuery: debugQuery.value, cases: evaluationCases.value, name: datasetName.value,
+  })
+  const edits = draftsByLibrary.get(id)
+  query.value = edits?.query ?? ''
+  debugQuery.value = edits?.debugQuery ?? ''
+  evaluationCases.value = edits?.cases ?? defaultCases
+  datasetName.value = edits?.name ?? defaultDatasetName
   const saved = readWorkspace(sessionStorage, username.value)
   restoringSelection = true
+  listRequests.clear()
+  docs.value = []; conversations.value = []; applications.value = []; evaluationHistory.value = []
   controller?.abort(); resetConversation(); debugResult.value = null; evaluation.value = null
+  const load = conversationLoad
+  chart?.dispose(); chart = null
   clearFilters(); uploadTags.value = ''; selectedApplication.value = ''; comparison.value = null; preset.value = 'custom'
   traceDialog.value = false; trace.value = null; feedbackDialog.value = false
+  chunkDialog.value = false; editChunk.value = null; chunks.value = []
   datasets.value = []; feedbackItems.value = []; regression.value = null
   config.value = { adaptive_grade: false, structured_filters: false, ...JSON.parse(JSON.stringify(kb.value?.config || {})) }
   await nextTick()
+  if (revision !== libraryRevision) return
   restoringSelection = false
-  if (!selectedId.value || !token.value) { docs.value = []; conversations.value = []; return }
+  if (!id || !token.value) return
   try {
     await Promise.all([loadDocs(), loadConversations(), loadTools(), loadEvaluations(), loadApplications(), loadFeedback(), loadDatasets(), loadModelStatus(), request('/strategies').then(value => presets.value = value)])
-    if (saved?.kb_id === selectedId.value && applications.value.some(item => item.id === saved.application_id)) {
+    if (revision !== libraryRevision || load !== conversationLoad) return
+    if (saved?.kb_id === id && applications.value.some(item => item.enabled && item.id === saved.application_id)) {
       restoringSelection = true
       selectedApplication.value = saved.application_id
+      chatMode.value = activeApplication.value.mode
+      conversations.value = []
       await nextTick()
+      if (revision !== libraryRevision) return
       restoringSelection = false
       await loadConversations()
+      if (revision !== libraryRevision || load !== conversationLoad) return
     }
     const previous = restoredConversation(saved, selectedId.value, selectedApplication.value, conversations.value)
     if (previous) await openConversation(previous)
@@ -396,49 +506,143 @@ watch(selectedId, async () => {
 })
 watch(selectedApplication, async () => {
   if (restoringSelection) return
+  conversations.value = []
   freshConversation(); if (activeApplication.value) chatMode.value = activeApplication.value.mode
   if (selectedId.value && token.value) { try { await loadConversations() } catch (e) { error(e) } }
 })
-watch(page, async () => { if (page.value === 'evaluation') await drawChart() })
+watch(page, async () => {
+  if (page.value === 'evaluation') await drawChart()
+  else { chart?.dispose(); chart = null }
+  if (page.value === 'chat') await nextTick(scrollMessages)
+})
 onMounted(async () => {
+  window.addEventListener('resize', resizeWorkspace)
   if (token.value) { try { await loadKbs() } catch (e) { if (e.status === 401) logout(); else error(e) } }
   try { health.value = await api('/health') } catch (_) { /* Login shows connection error when used. */ }
   poll = setInterval(() => {
     if (docs.value.some(d => ['queued', 'processing'].includes(d.status))) loadDocs().catch(error)
   }, 1500)
 })
-onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() })
+onUnmounted(() => {
+  window.removeEventListener('resize', resizeWorkspace)
+  clearInterval(poll); controller?.abort(); chart?.dispose()
+})
 </script>
 
 <template>
   <div v-if="!token" class="login-layout">
-    <div class="login-story"><div class="brand-mark">知</div><h1>让知识有据可循。</h1><p>从一份文档，到一次值得信任的回答。</p><div class="story-line"></div><span>知序 · 知识工作台</span></div>
-    <div class="login-card"><div class="eyebrow">KNOWLEDGE WORKSPACE</div><h2>开始你的知识空间</h2><p class="muted">首次使用请注册，已有账号可直接登录。</p>
-      <el-form @submit.prevent="auth(false)"><el-form-item label="用户名"><el-input v-model="username" placeholder="至少 3 位字母、数字或下划线" /></el-form-item><el-form-item label="密码"><el-input v-model="password" type="password" show-password placeholder="至少 8 位" /></el-form-item>
-        <el-button type="primary" :loading="authBusy" @click="auth(false)">登录</el-button><el-button :loading="authBusy" @click="auth(true)">创建账号</el-button></el-form>
-      <p class="login-note">{{ health.provider === 'demo' ? '当前使用词法演示模型，可免 Key 走通流程。' : '当前已接入百炼模型。' }}</p>
-    </div>
+    <section class="login-story">
+      <InkLandscape/>
+      <div class="brand"><img src="/inkseek.svg" alt="">墨索<span>InkSeek</span></div>
+      <h1>找到答案，<br>也找到出处。</h1>
+    </section>
+    <section class="login-card">
+      <h2>登录墨索</h2>
+      <p class="muted">进入你的文档问答工作台</p>
+      <el-form label-position="top" size="large" @submit.prevent="auth(false)">
+        <el-form-item label="用户名">
+          <el-input v-model="username" :prefix-icon="User" autocomplete="username" placeholder="至少 3 位字母、数字或下划线"/>
+        </el-form-item>
+        <el-form-item label="密码">
+          <el-input v-model="password" :prefix-icon="Lock" type="password" autocomplete="current-password"
+            show-password placeholder="至少 8 位"/>
+        </el-form-item>
+        <el-button type="primary" native-type="submit" :loading="authBusy">登录</el-button>
+        <div class="register-row">第一次使用？<button type="button" class="text-link" :disabled="authBusy" @click="auth(true)">创建账号</button></div>
+      </el-form>
+      <div v-if="health.provider" class="login-note"><i class="status-dot"/>
+        {{ health.provider === 'demo' ? '本地演示模式，无需 API Key' : '使用百炼模型' }}
+      </div>
+    </section>
   </div>
-  <div v-else class="workspace">
-    <aside class="sidebar"><a class="brand"><div class="brand-mark">知</div><div>知序<span>KNOWLEDGE STUDIO</span></div></a>
-      <div class="sidebar-label">当前知识库</div><el-select v-model="selectedId" placeholder="选择知识库" :disabled="sending"><el-option v-for="item in kbs" :key="item.id" :label="item.name" :value="item.id" /></el-select>
-      <button class="new-kb" @click="kbDialog = true">＋ 创建知识库</button>
-      <nav><button v-for="[id, label, number] in nav" :key="id" :class="{ active: page === id }" @click="page = id"><span>{{ number }}</span>{{ label }}</button></nav>
-      <div class="sidebar-footer"><div class="status-dot"></div>{{ health.provider === 'demo' ? '演示模式' : '百炼模型' }}<p>{{ username }}</p><button @click="logout">退出登录</button></div>
+
+  <div v-else class="workspace" @keydown.esc="closeMenu">
+    <div v-if="narrow && menuOpen" class="menu-shade" @click="closeMenu"/>
+    <aside v-if="!narrow || menuOpen" id="navigation" class="sidebar" aria-label="工作台导航">
+      <div class="brand">
+        <img src="/inkseek.svg" alt="">墨索<span>InkSeek</span>
+        <button v-if="narrow" ref="menuClose" class="icon-button" aria-label="关闭导航" @click="closeMenu"><el-icon><Close/></el-icon></button>
+      </div>
+      <div class="kb-picker">
+        <el-select v-model="selectedId" placeholder="选择知识库" aria-label="当前知识库" :disabled="sending || !!artifactBusy">
+          <template #prefix><el-icon><Collection/></el-icon></template>
+          <el-option v-for="item in kbs" :key="item.id" :label="item.name" :value="item.id"/>
+        </el-select>
+        <button class="icon-button" aria-label="＋ 创建知识库" title="创建知识库" :disabled="sending || !!artifactBusy" @click="newKnowledgeBase">
+          <el-icon><Plus/></el-icon>
+        </button>
+      </div>
+      <nav>
+        <template v-for="item in nav" :key="item.id">
+          <div v-if="item.group" class="nav-group">{{ item.group }}</div>
+          <button :aria-current="page === item.id ? 'page' : undefined" @click="navigate(item.id)">
+            <el-icon><component :is="item.icon"/></el-icon>{{ item.label }}
+          </button>
+        </template>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="avatar" aria-hidden="true">{{ username.slice(0, 1).toUpperCase() }}</div>
+        <div>
+          <strong :title="username">{{ username }}</strong>
+          <span v-if="health.provider"><i class="status-dot"/>{{ health.provider === 'demo' ? '演示模式' : '百炼模型' }}</span>
+        </div>
+        <button class="icon-button" title="退出登录" aria-label="退出登录" @click="logout"><el-icon><SwitchButton/></el-icon></button>
+      </div>
     </aside>
-    <main><header class="topbar"><span>工作空间 / {{ title }}</span><span class="mode-pill">{{ health.provider === 'demo' ? '免 Key · 词法演示' : '已连接百炼' }}</span></header>
-      <div class="page-heading"><div><div class="eyebrow">{{ kb?.name || 'YOUR KNOWLEDGE' }}</div><h1>{{ title }}</h1><p>{{ page === 'chat' ? '把问题交给资料，让回答带着出处。' : '查看每一步，让知识处理过程清晰可见。' }}</p></div><div class="stats"><b>{{ docs.filter(d => d.status === 'ready').length }}</b><span>已就绪文档</span></div></div>
-      <div v-if="!selectedId" class="empty-card"><h2>先建立一个知识库</h2><p>创建后上传文档，即可检索、提问与评测。</p><el-button type="primary" @click="kbDialog = true">创建知识库</el-button></div>
+
+    <main :inert="menuOpen">
+      <header class="page-heading">
+        <button v-if="narrow" ref="menuTrigger" class="icon-button" aria-controls="navigation" :aria-expanded="menuOpen"
+          aria-label="打开导航" @click="openMenu"><el-icon><Expand/></el-icon></button>
+        <div>
+          <h1>{{ currentPage.label }}</h1>
+          <p>{{ narrow ? kb?.name || '墨索 · InkSeek' : currentPage.note }}</p>
+        </div>
+        <button v-if="kb" class="doc-count" title="查看文档" @click="navigate('documents')">
+          <el-icon><Files/></el-icon>{{ readyDocs.length }} 份文档就绪<el-icon><ArrowRight/></el-icon>
+        </button>
+      </header>
+      <div v-if="!selectedId" class="panel empty-card">
+        <InkLandscape/>
+        <h2>创建第一个知识库</h2>
+        <p>上传自己的文档，或载入一份示例，试着对照原文核对回答。</p>
+        <el-button type="primary" :icon="Plus" @click="newKnowledgeBase">创建知识库</el-button>
+      </div>
       <template v-else>
         <div v-if="page === 'chat'" class="chat-layout">
-          <section class="panel chat-panel"><div class="panel-title"><h3>对话</h3><div class="inline"><el-select v-model="selectedApplication" placeholder="直接使用知识库" style="width: 170px" :disabled="sending"><el-option label="直接使用知识库" value=""/><el-option v-for="item in applications.filter(a => a.enabled)" :key="item.id" :label="item.name" :value="item.id"/></el-select><el-select v-model="chatMode" style="width: 140px" :disabled="sending || !!selectedApplication"><el-option label="Agent 循环" value="agent"/><el-option label="单轮 RAG" value="rag"/></el-select><el-select v-model="outputType" style="width: 140px" :disabled="sending"><el-option label="引用回答" value="answer"/><el-option label="证据图表" value="chart"/><el-option label="引用报告" value="report"/><el-option label="网页预览" value="webpage"/></el-select><el-button :disabled="sending" @click="freshConversation">新对话</el-button></div></div>
-            <div class="messages"><div v-if="!chatMessages.length" class="chat-empty"><div class="question-icon">？</div><h2>今天，想从资料里找到什么？</h2><p>{{ activeApplication?.welcome || "先上传文档，再开始提问。" }}</p><button @click="query = '出差报销申请需要几天内提交？'">出差报销申请需要几天内提交？ ↗</button></div>
+          <section class="panel chat-panel" aria-label="问答">
+            <div class="chat-toolbar">
+              <el-select v-model="selectedApplication" aria-label="选择应用" placeholder="直接使用知识库" :disabled="sending || !!artifactBusy">
+                <el-option label="直接使用知识库" value=""/>
+                <el-option v-for="item in applications.filter(a => a.enabled)" :key="item.id" :label="item.name" :value="item.id"/>
+              </el-select>
+              <el-select v-model="chatMode" aria-label="问答模式" :disabled="sending || !!selectedApplication">
+                <el-option label="Agent 循环" value="agent"/><el-option label="单轮 RAG" value="rag"/>
+              </el-select>
+              <el-select v-model="outputType" aria-label="输出格式" :disabled="sending">
+                <el-option label="引用回答" value="answer"/><el-option label="证据图表" value="chart"/>
+                <el-option label="引用报告" value="report"/><el-option label="网页预览" value="webpage"/>
+              </el-select>
+              <el-button :icon="EditPen" :disabled="sending || !!artifactBusy" @click="freshConversation">新对话</el-button>
+            </div>
+            <div ref="messageBox" class="messages" @scroll="trackScroll">
+              <div v-if="!chatMessages.length" class="chat-empty">
+                <div class="illustration"><InkLandscape/></div>
+                <h2>{{ readyDocs.length ? '想从资料里找到什么？' : '先放入一份资料' }}</h2>
+                <p>{{ activeApplication?.welcome || (readyDocs.length ? '试试下面的问题，点击引用就能查看原文。' : '上传文档或载入示例，处理完成后就可以提问。') }}</p>
+                <div v-if="readyDocs.length" class="prompt-list">
+                  <button v-for="text in suggestions" :key="text" :aria-label="text + ' ↗'" @click="useQuestion(text)">
+                    {{ text }}<el-icon><Position/></el-icon>
+                  </button>
+                </div>
+                <el-button v-else type="primary" :icon="FolderOpened" @click="navigate('documents')">打开文档管理</el-button>
+              </div>
               <article v-for="(message, i) in chatMessages" :key="i" :class="['message', message.role]">
-                <div class="message-label">{{ message.role === 'user' ? '你' : '知序' }}<span v-if="message.rejected"> · 依据不足</span></div>
-                <div class="answer-text">{{ message.content || '正在查找资料…' }}</div>
-                <details v-for="source in message.citations" :key="source.source_id" class="citation">
-                  <summary>[{{ source.source_id }}] {{ source.filename }} · {{ source.location }}</summary><p>{{ source.content }}</p>
-                </details>
+                <div v-if="message.role === 'assistant'" class="message-label">
+                  <img src="/inkseek.svg" alt="">墨索<span v-if="message.rejected">依据不足</span>
+                </div>
+                <CitedAnswer v-if="message.role === 'assistant'" :content="message.content" :sources="message.citations"/>
+                <div v-else class="answer-text">{{ message.content }}</div>
                 <ArtifactCard v-for="item in message.artifacts || []" :key="item.id" :item="item" :token="token"/>
                 <p v-if="message.artifactWarning" class="muted">{{ message.artifactWarning }}</p>
                 <template v-if="message.role === 'assistant' && message.run_id && !message.provisional">
@@ -461,6 +665,7 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
                       @click="changeArtifact(message, kind)">生成{{ artifactNames[kind] }}</el-button>
                   </div>
                   <div class="feedback-actions">
+                    <el-button text aria-label="复制回答" title="复制回答" :icon="CopyDocument" @click="copyAnswer(message.content)"/>
                     <el-button text :type="message.helpful === true ? 'primary' : 'default'" @click="feedback(message, true)">有帮助</el-button>
                     <el-button text :type="message.helpful === false ? 'warning' : 'default'" @click="feedback(message, false)">没有帮助</el-button>
                     <el-button text @click="showTrace(message.run_id)">运行记录</el-button>
@@ -471,30 +676,41 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
             </div>
             <div class="composer">
               <div v-if="hasFilters" class="inline">
-                <el-button text size="small" type="primary" @click="page = 'retrieval'">已应用检索筛选 · 查看</el-button>
+                <el-button text size="small" type="primary" @click="navigate('retrieval')">已应用检索筛选 · 查看</el-button>
                 <el-button text size="small" @click="clearFilters">清除筛选</el-button>
               </div>
-              <p v-if="kb?.config?.structured_filters" class="muted">可在问题前加筛选条件，例如「{{ filterExample }}」</p>
-              <el-input v-model="query" type="textarea" :rows="3" placeholder="输入问题，Ctrl / ⌘ + Enter 发送"
+              <p v-if="kb?.config?.structured_filters" class="muted">筛选示例「{{ filterExample }}」</p>
+              <el-input ref="questionInput" v-model="query" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }"
+                resize="none" aria-label="输入问题" placeholder="输入问题，Ctrl / ⌘ + Enter 发送"
                 @keydown.ctrl.enter.prevent="send" @keydown.meta.enter.prevent="send"/>
-              <div>
-                <span>{{ outputType === 'answer' ? '回答将附来源，依据不足时会说明。' : '先展示回答，确认后保存成果。' }}</span>
+              <div class="composer-footer">
+                <span><el-icon><Link/></el-icon>{{ outputType === 'answer' ? '回答附原文引用' : '确认后保存成果' }}</span>
                 <el-button v-if="sending" @click="cancelChat">停止生成</el-button>
-                <el-button v-else type="primary" :disabled="!query.trim()" @click="send">发送 ↗</el-button>
+                <el-button v-else type="primary" aria-label="发送 ↗" :disabled="!query.trim()" @click="send">
+                  发送<el-icon class="el-icon--right"><Position/></el-icon>
+                </el-button>
               </div>
             </div>
           </section>
           <aside class="chat-inspector">
-            <section class="panel">
-              <h3>执行过程</h3>
-              <p v-if="!steps.length" class="muted">发送问题后，查看检索、生成和核验过程。</p>
+            <section class="panel execution">
+              <h3><el-icon><Operation/></el-icon>执行过程</h3>
+              <p v-if="!steps.length" class="muted">{{ sending ? '正在处理问题…' : '提问后，在这里查看检索过程与每一步的耗时。' }}</p>
               <TraceSteps v-else :steps="steps" compact/>
-              <el-button v-if="lastRunId" text @click="showTrace(lastRunId)">查看完整记录</el-button>
+              <button v-if="lastRunId" class="text-link trace-button" @click="showTrace(lastRunId)">
+                查看完整记录<el-icon><ArrowRight/></el-icon>
+              </button>
             </section>
-            <section class="panel">
-              <h3>历史对话</h3>
-              <button v-for="item in conversations" :key="item.id" class="history-item" :disabled="sending || !!artifactBusy" @click="openConversation(item.id)">{{ item.title }}</button>
-              <p v-if="!conversations.length" class="muted">还没有历史对话。</p>
+            <section class="panel history">
+              <h3><el-icon><Clock/></el-icon>历史对话</h3>
+              <div v-if="conversations.length" class="history-list">
+                <button v-for="item in conversations" :key="item.id" class="history-item"
+                  :aria-current="item.id === conversationId ? 'true' : undefined" :title="item.title"
+                  :disabled="sending || !!artifactBusy" @click="openConversation(item.id)">
+                  <el-icon><ChatLineRound/></el-icon><span>{{ item.title }}</span>
+                </button>
+              </div>
+              <p v-else class="muted">还没有历史对话。</p>
             </section>
           </aside>
         </div>
@@ -502,13 +718,30 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
           <div class="inline">
             <el-input v-model="uploadTags" style="width: min(240px, 100%)" clearable :disabled="busy" placeholder="新文档标签，可选，逗号分隔"/>
             <input ref="replacementInput" hidden type="file" accept=".pdf,.docx,.xlsx,.md,.txt" @change="upload($event.target.files[0], replacementDocument)"><input ref="uploadInput" hidden type="file" accept=".pdf,.docx,.xlsx,.md,.txt" @change="upload($event.target.files[0])"><el-button :loading="busy" @click="loadSample">载入示例</el-button><el-button type="primary" :loading="busy" @click="uploadInput.click()">＋ 上传文档</el-button></div></div>
-          <el-table :data="docs" empty-text="上传第一份文档，建立可查询的资料库。">
-            <el-table-column prop="filename" label="文档" min-width="200">
-              <template #default="{ row }">
-                {{ row.filename }}<p v-if="row.tags?.length" class="muted">{{ row.tags.join(' · ') }}</p>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="120"><template #default="{ row }"><el-tag :type="row.status === 'ready' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'">{{ row.status }}</el-tag></template></el-table-column><el-table-column prop="parent_count" label="父块" width="80"/><el-table-column prop="child_count" label="子块" width="80"/><el-table-column label="操作" width="330"><template #default="{ row }"><el-button text @click="openChunks(row)">片段</el-button><el-button text :disabled="!['ready','failed'].includes(row.status)" @click="replacementDocument = row; replacementInput.click()">覆盖文件</el-button><el-button text :disabled="!['ready','failed'].includes(row.status)" @click="reindex(row)">重建索引</el-button><el-popconfirm title="删除这份文档及其索引？" @confirm="deleteDocument(row)"><template #reference><el-button text type="danger">删除</el-button></template></el-popconfirm></template></el-table-column><el-table-column prop="error" label="处理信息" min-width="150" show-overflow-tooltip/></el-table>
+          <div v-if="docs.length" class="document-list">
+            <article v-for="row in docs" :key="row.id" class="document-row">
+              <div class="document-info">
+                <span class="file-name"><el-icon><Document/></el-icon>{{ row.filename }}</span>
+                <p v-if="row.tags?.length" class="muted">{{ row.tags.join(' · ') }}</p>
+              </div>
+              <el-tag :type="row.status === 'ready' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'">{{ row.status }}</el-tag>
+              <div class="chunk-count">父块 <b>{{ row.parent_count }}</b> · 子块 <b>{{ row.child_count }}</b></div>
+              <div class="doc-actions">
+                <el-button type="primary" text @click="openChunks(row)">片段</el-button>
+                <el-button text :disabled="!['ready','failed'].includes(row.status)" @click="replacementDocument = row; replacementInput.click()">覆盖文件</el-button>
+                <el-button text :disabled="!['ready','failed'].includes(row.status)" @click="reindex(row)">重建索引</el-button>
+                <el-popconfirm title="删除这份文档及其索引？" @confirm="deleteDocument(row)">
+                  <template #reference><el-button text type="danger">删除</el-button></template>
+                </el-popconfirm>
+              </div>
+              <p v-if="row.error" class="decision-miss">{{ row.error }}</p>
+            </article>
+          </div>
+          <div v-else class="library-empty">
+            <el-icon><FolderOpened/></el-icon>
+            <h3>这里还没有文档</h3>
+            <p class="muted">上传第一份资料，或点「载入示例」试试差旅制度问答。</p>
+          </div>
         </section>
         <template v-if="page === 'retrieval'"><section class="panel"><h3>检索实验</h3><div class="search-row"><el-select v-model="debugStrategy" style="width: 170px"><el-option label="当前自定义策略" value="custom"/><el-option label="纯向量" value="dense"/><el-option label="混合检索" value="hybrid"/><el-option label="完整链路" value="full"/></el-select><el-input v-model="debugQuery" placeholder="输入查询，查看召回结果" @keyup.enter="debug"/><el-button type="primary" :loading="debugBusy" :disabled="!debugQuery.trim()" @click="debug">运行检索</el-button></div>
           <div class="filter-row">
@@ -632,7 +865,7 @@ onUnmounted(() => { clearInterval(poll); controller?.abort(); chart?.dispose() }
       <template #footer><el-button type="primary" :loading="savingFeedback" @click="saveFeedbackCase">保存测评样本</el-button></template>
     </el-dialog>
     <el-dialog v-model="kbDialog" title="创建知识库" width="420"><el-input v-model="newKbName" placeholder="知识库名称" @keyup.enter="createKb"/><template #footer><el-button type="primary" :disabled="!newKbName.trim()" @click="createKb">创建</el-button></template></el-dialog>
-    <el-drawer v-model="chunkDialog" title="父块片段管理" size="650"><div v-for="item in chunks" :key="item.id" class="chunk-card"><div class="panel-title"><b>片段 {{ item.ordinal + 1 }} · {{ item.metadata.location }}</b><el-button text @click="editChunk = { ...item }">编辑</el-button></div><p>{{ item.content }}</p></div><div v-if="editChunk" class="edit-box"><el-input v-model="editChunk.content" type="textarea" :rows="10"/><el-button type="primary" @click="saveChunk">保存并重新索引</el-button></div></el-drawer>
+    <el-drawer v-model="chunkDialog" title="父块片段管理" size="min(650px, 100vw)"><div v-for="item in chunks" :key="item.id" class="chunk-card"><div class="panel-title"><b>片段 {{ item.ordinal + 1 }} · {{ item.metadata.location }}</b><el-button text @click="editChunk = { ...item }">编辑</el-button></div><p>{{ item.content }}</p></div><div v-if="editChunk" class="edit-box"><el-input v-model="editChunk.content" type="textarea" :rows="10"/><el-button type="primary" @click="saveChunk">保存并重新索引</el-button></div></el-drawer>
     <el-drawer v-model="traceDialog" title="运行记录" size="min(650px, 100vw)">
       <template v-if="trace">
         <p class="trace-query">{{ trace.query }}</p>
