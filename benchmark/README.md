@@ -2,6 +2,8 @@
 
 离线工具可以核对 CRUD-RAG 和 RGB 标注、校验 CRUD-RAG 测试题、生成 Markdown 报告。在线评测只运行 CRUD-RAG，比较向量检索、混合检索和混合检索加重排。指标定义和实验结果见[评测说明](../docs/evaluation.md)。
 
+修复前按字面比较数字的 Light 运行记录，可用 [replay_light_checks.py](replay_light_checks.py) 离线重放引用与数字规则。它固定原模型判断、原文和草稿，校验旧审计并记录新旧差异，不调用模型。[分层对照方案](../docs/agent_policy_experiments.md)说明固定草稿与端到端实验的不同用途。
+
 ## 准备数据
 
 仓库不分发第三方语料与标注。请从对应数据集的发布方获取有权使用的文本和题目，按下表整理成 UTF-8 文件。入库时只读取指定数据目录内的清单和语料。以下 Bash 命令均从仓库根目录执行。
