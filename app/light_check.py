@@ -73,12 +73,63 @@ def model_payload(answer, sources, query):
 
 
 NUMBER = re.compile(r"(?<![A-Za-z0-9_])[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:[%％])?")
+WHOLE_AMOUNT = re.compile(
+    r"(?<![A-Za-z0-9_.,+\-负正第])"
+    r"(?P<number>[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]{3,})"
+    r"[ \t]*(?P<unit>亿元|万元|元)"
+)
+
+
+def whole_amounts(text):
+    """Yield complete plain currency amounts, excluding compound numeric forms."""
+    for match in WHOLE_AMOUNT.finditer(text):
+        left, right = text[: match.start()].rstrip(), text[match.end() :].lstrip()
+        if left and (
+            left[-1].isnumeric()
+            or left[-1].isascii() and left[-1].isalpha()
+            or left[-1] in "+＋﹢-−－﹣±正负負第.,，．、/／∕⁄\\%％‰*×÷（(["
+        ):
+            continue
+        if right and (
+            right[0].isnumeric() or right[0] in "/／∕⁄\\%％‰·*×÷)）]" or right.startswith("每")
+        ):
+            continue
+        yield match
+
+
+def equivalent_whole_amount(token, row):
+    """Allow a formatting difference within one claim's already-bound source."""
+    cited = row.get("actual_cited_source_ids", [])
+    if len(cited) != 1:
+        return False
+    raw = row["answer_binding"].get("original_quote", "")
+    if sum(m.group() == token for m in NUMBER.finditer(MARKER.sub("", raw))) != 1:
+        return False
+    selected = [
+        e["original_quote"]
+        for e in row["evidence"]
+        if e.get("passed") and e.get("source_id") == cited[0]
+    ]
+    amounts = {
+        (m["number"].replace(",", ""), m["unit"])
+        for quote in selected
+        for m in whole_amounts(quote)
+    }
+    matches = {
+        (m["number"].replace(",", ""), m["unit"])
+        for m in whole_amounts(raw)
+        if m["number"] == token
+    }
+    # Ambiguous reuse of the same token with different units remains a failure.
+    return len(matches) == 1 and matches <= amounts
 
 
 def number_binding(judgment):
     """Check Arabic numeric tokens only in this claim's selected literal evidence.
 
-    No numeric conversion, rounding, unit inference or semantic similarity is used.
+    A fallback ignores valid comma grouping for unsigned whole currency amounts,
+    with an identical explicit unit and exactly one already-bound cited source.
+    No rounding, unit conversion, event inference or semantic similarity is used.
     Chinese-written numerals and time/event association remain semantic checks.
     """
     failures = []
@@ -87,18 +138,20 @@ def number_binding(judgment):
         evidence = "\n".join(e.get("original_quote", "") for e in row["evidence"])
         available = {m.group() for m in NUMBER.finditer(evidence)}
         for match in NUMBER.finditer(text):
-            if match.group() not in available:
+            token = match.group()
+            if token not in available and not equivalent_whole_amount(token, row):
                 failures.append(
                     {
                         "answer_span_id": row["answer_binding"].get("selected_span_id"),
-                        "number": match.group(),
+                        "number": token,
                     }
                 )
     return {
         "passed": not failures,
         "unsupported_numbers": failures,
         "semantic_support_checked": False,
-        "rule": "numeric token must occur in the selected literal evidence of this claim",
+        "normalization": "valid unsigned whole currency grouping, same unit and selected source",
+        "rule": "numeric token must match the selected literal evidence of this claim",
     }
 
 
