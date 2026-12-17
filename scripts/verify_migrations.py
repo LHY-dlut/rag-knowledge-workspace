@@ -34,7 +34,7 @@ def main():
             assert "application_id" in columns
             columns = {row[1] for row in db.execute("PRAGMA table_info(document)")}
             assert "index_revision" in columns
-            assert {"runevent", "generatedartifact", "providerbudget"} <= tables
+            assert {"runevent", "generatedartifact", "providerbudget", "topicmemory"} <= tables
             columns = {row[1] for row in db.execute("PRAGMA table_info(agentrun)")}
             assert {"lease_owner", "lease_until", "event_sequence", "request_snapshot"} <= columns
         with closing(sqlite3.connect(temporary / "vectors.sqlite3")) as db:

@@ -153,7 +153,7 @@ async def test_generated_dataset_has_real_quotes_and_invalid_quote_is_rejected(c
 
 async def test_comparison_runs_three_real_presets_with_same_cases(client):
     headers = await account(client)
-    kb = await knowledge_base(client, headers)
+    kb = await knowledge_base(client, headers, {"graph_retrieval": True, "multi_agent": True})
     await uploaded(client, headers, kb)
     body = {
         "kb_id": kb,
@@ -174,6 +174,11 @@ async def test_comparison_runs_three_real_presets_with_same_cases(client):
         c["results"][0]["mode"] == "rag" and c["metrics"]["elapsed_ms"] > 0 for c in comparisons
     )
     assert comparisons[-1]["config"]["rerank"]
+    assert all(
+        not c["config"]["graph_retrieval"] and not c["config"]["multi_agent"] for c in comparisons
+    )
+    saved = (await KnowledgeBase.get(id=kb)).config
+    assert saved["graph_retrieval"] and saved["multi_agent"]
     assert not (await KnowledgeBase.get(id=kb)).config["rerank"]
 
 
@@ -185,7 +190,13 @@ async def test_clock_tool_and_model_connectivity_without_credentials_leak(client
     )
     assert "当前系统时间" in parse_events(response)[-1][1]["answer"]
     tools = (await client.get("/api/tools", headers=headers)).json()["data"]
-    assert len(tools) == 3
+    assert {item["name"]: item["enabled"] for item in tools} == {
+        "search_knowledge": True,
+        "calculator": True,
+        "current_time": True,
+        "days_between": True,
+        "convert_unit": True,
+    }
     test = await client.post("/api/models/test", headers=headers)
     assert test.json()["data"]["embedding_dimensions"] == 1024
     status = (await client.get("/api/models", headers=headers)).json()["data"]

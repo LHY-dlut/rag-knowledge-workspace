@@ -83,7 +83,12 @@ def test_mcp_protocol_and_server_side_validation():
     assert "error" in rpc(1, "tools/list")
     assert rpc(None, "notifications/initialized") is None
     tools = rpc(2, "tools/list")["result"]["tools"]
-    assert {tool["name"] for tool in tools} == {"calculator", "current_time"}
+    assert {tool["name"] for tool in tools} == {
+        "calculator",
+        "current_time",
+        "days_between",
+        "convert_unit",
+    }
     assert all(not tool["inputSchema"]["additionalProperties"] for tool in tools)
     assert rpc(3, "unknown")["error"]["code"] == -32601
     assert rpc(4, "tools/call", name="shell")["error"]["code"] == -32602

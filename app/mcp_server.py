@@ -3,17 +3,17 @@
 import json
 import sys
 
-from app.mcp_tools import ARGUMENTS, PROTOCOL_VERSION
-from app.tools import CALCULATOR_TOOL, CLOCK_TOOL, calculate, current_time
+from app.mcp_tools import PROTOCOL_VERSION
+from app.tools import ARGUMENTS, TOOL_SPECS
+from app.tools import HANDLERS as _HANDLERS
 
-_HANDLERS = {"calculator": calculate, "current_time": current_time}
 _TOOLS = [
     {
         "name": spec["name"],
         "description": spec["description"],
         "inputSchema": ARGUMENTS[spec["name"]].model_json_schema(),
     }
-    for spec in (CALCULATOR_TOOL["function"], CLOCK_TOOL["function"])
+    for spec in (tool["function"] for tool in TOOL_SPECS)
 ]
 _MAX_LINE = 65536
 

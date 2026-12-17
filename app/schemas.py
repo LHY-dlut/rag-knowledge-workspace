@@ -16,7 +16,6 @@ class StrictModel(BaseModel):
 
 
 class RetrievalConfig(StrictModel):
-    # Seven independent retrieval switches; original toggle names are not legible.
     query_rewrite: bool = False
     multi_query: bool = False
     hyde: bool = False
@@ -26,6 +25,8 @@ class RetrievalConfig(StrictModel):
     metadata_filter: bool = True
     structured_filters: bool = False
     adaptive_grade: bool = False
+    graph_retrieval: bool = False
+    multi_agent: bool = False
     top_k: int = Field(8, ge=1, le=100)
     candidate_k: int = Field(16, ge=1, le=100)
     context_k: int = Field(8, ge=1, le=20)
@@ -91,6 +92,15 @@ class ChatRequest(QueryRequest):
     mode: Literal["agent", "rag"] = "agent"
     application_id: str | None = Field(None, max_length=36)
     output_type: Literal["answer", "chart", "report", "webpage"] = "answer"
+
+
+class ResearchPlan(StrictModel):
+    questions: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(max_length=3)
+
+
+class EvidenceReview(StrictModel):
+    source_ids: list[Annotated[str, Field(pattern=r"^S[1-9][0-9]?$")]] = Field(max_length=20)
+    followup: str = Field(max_length=300)
 
 
 class RewriteDecision(StrictModel):

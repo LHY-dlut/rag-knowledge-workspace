@@ -7,6 +7,8 @@ from app.schemas import RetrievalConfig
 
 PRESETS = {
     "dense": {
+        "graph_retrieval": False,
+        "multi_agent": False,
         "query_rewrite": False,
         "multi_query": False,
         "hyde": False,
@@ -18,6 +20,8 @@ PRESETS = {
         "cosine_threshold": 0.3,
     },
     "hybrid": {
+        "graph_retrieval": False,
+        "multi_agent": False,
         "query_rewrite": False,
         "multi_query": False,
         "hyde": False,
@@ -29,6 +33,8 @@ PRESETS = {
         "rrf_k": 60,
     },
     "full": {
+        "graph_retrieval": False,
+        "multi_agent": False,
         "query_rewrite": True,
         "multi_query": True,
         "hyde": False,

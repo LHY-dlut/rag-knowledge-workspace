@@ -1,4 +1,4 @@
-"""Short-lived MCP stdio client for the two bundled, side-effect-free tools."""
+"""Short-lived MCP stdio client for the bundled, side-effect-free tools."""
 
 import asyncio
 import json
@@ -7,10 +7,9 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from app.tools import CalculatorArguments, ClockArguments
+from app.tools import ARGUMENTS
 
 PROTOCOL_VERSION = "2025-11-25"
-ARGUMENTS = {"calculator": CalculatorArguments, "current_time": ClockArguments}
 _TIMEOUT = 5.0
 
 

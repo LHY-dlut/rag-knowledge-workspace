@@ -161,7 +161,7 @@ class ChatWorker:
             "check_retries": 0,
             "step_ordinal": 0,
         }
-        for key in ("application_prompt", "fallback_answer"):
+        for key in ("application_prompt", "fallback_answer", "memory_keys"):
             if key in snapshot:
                 state[key] = snapshot[key]
         async with asyncio.timeout(self.settings.chat_run_timeout_seconds):

@@ -30,6 +30,16 @@ class KnowledgeBase(Base):
     revision = fields.IntField(default=0)
 
 
+class TopicMemory(Base):
+    owner_id = fields.CharField(max_length=36, db_index=True)
+    kb_id = fields.CharField(max_length=36, db_index=True)
+    alias = fields.CharField(max_length=32)
+    subject = fields.CharField(max_length=100)
+
+    class Meta:
+        unique_together = (("owner_id", "kb_id", "alias"),)
+
+
 class Document(Base):
     owner_id = fields.CharField(max_length=36, db_index=True)
     kb_id = fields.CharField(max_length=36, db_index=True)

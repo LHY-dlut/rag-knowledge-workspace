@@ -7,6 +7,7 @@ from rank_bm25 import BM25Okapi
 from app.context_projection import child_bounds, context_allocation, context_window
 from app.models import Document, KnowledgeBase, ParentChunk
 from app.providers import ModelProvider, tokenize
+from app.relation_graph import context_order, visible_paths, walk
 from app.schemas import Candidate, Citation, MetadataFilter, RetrievalConfig, RetrievalResult
 from app.settings import Settings
 from app.vector_store import VectorStore
@@ -120,7 +121,7 @@ class AdvancedRetrieverPipeline:
                     doc_ids,
                 )
             )
-            if config.hybrid or not self.store.postgres
+            if config.hybrid or config.graph_retrieval or not self.store.postgres
             else None
         )
         try:
@@ -164,10 +165,19 @@ class AdvancedRetrieverPipeline:
                 *(asyncio.to_thread(sparse_rank, q) for q in queries)
             )
         rankings = [*dense_rankings, *sparse_rankings]
-        recall_elapsed = round((time.perf_counter() - started) * 1000)
         # Query expansion must not multiply one modality's total weight.
         weights = [1 / len(dense_rankings)] * len(dense_rankings)
         weights += [1 / len(sparse_rankings)] * len(sparse_rankings) if sparse_rankings else []
+        paths = []
+        graph_ranking = []
+        if config.graph_retrieval and sparse_index:
+            graph_ranking, paths = await asyncio.to_thread(walk, sparse_index[0], original_query)
+            if graph_ranking:
+                rankings.append(graph_ranking[: config.top_k])
+                # Explicit edges form one extra recall channel within the same candidate budget.
+                weights.append(1.0)
+        recall_elapsed = round((time.perf_counter() - started) * 1000)
+        graph_ids = {edge.id for edge in graph_ranking[: config.top_k]}
         fused = reciprocal_rank_fusion(rankings, k=config.rrf_k, weights=weights)[
             : config.candidate_k
         ]
@@ -187,7 +197,8 @@ class AdvancedRetrieverPipeline:
                 else [
                     c
                     for c in fused
-                    if c.cosine_score is not None and c.cosine_score >= config.cosine_threshold
+                    if (c.cosine_score is not None and c.cosine_score >= config.cosine_threshold)
+                    or c.id in graph_ids
                 ]
             )
         parent_ids = list(dict.fromkeys(c.parent_id for c in winners))
@@ -201,14 +212,15 @@ class AdvancedRetrieverPipeline:
         sources: list[Citation] = []
         used, seen = 0, set()
         context_groups = []
-        for c in winners:
+        ordered = context_order(winners, paths, original_query, config.context_k)
+        for c in ordered:
             key = c.parent_id if config.parent_retrieval else c.id
             if key in seen or c.parent_id not in parents:
                 continue
             parent = parents[c.parent_id]
             text = parent.content if config.parent_retrieval else c.content
             group = (
-                [w for w in winners if w.parent_id == c.parent_id]
+                [w for w in ordered if w.parent_id == c.parent_id]
                 if config.parent_retrieval
                 else [c]
             )
@@ -283,12 +295,25 @@ class AdvancedRetrieverPipeline:
                 "dense_hits": [len(r) for r in dense_rankings],
                 "sparse_hits": [len(r) for r in sparse_rankings],
                 "fused_count": len(fused),
+                **(
+                    {"graph_paths": visible_paths(paths, sources)} if config.graph_retrieval else {}
+                ),
                 "rankings": [
                     {
-                        "origin": "vector" if index < len(dense_rankings) else "bm25",
+                        "origin": (
+                            "vector"
+                            if index < len(dense_rankings)
+                            else "bm25"
+                            if index < len(dense_rankings) + len(sparse_rankings)
+                            else "graph"
+                        ),
                         "query_index": index
                         if index < len(dense_rankings)
-                        else index - len(dense_rankings),
+                        else (
+                            index - len(dense_rankings)
+                            if index < len(dense_rankings) + len(sparse_rankings)
+                            else 0
+                        ),
                         "candidates": [
                             dict(rank=rank, **c.model_dump(exclude={"embedding"}))
                             for rank, c in enumerate(ranking, 1)

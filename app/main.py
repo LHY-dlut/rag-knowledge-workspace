@@ -25,6 +25,8 @@ from app.evaluation_metrics import summarize_results
 from app.ingestion import IngestionService, IngestionWorker
 from app.management import owned_application
 from app.management import router as management_router
+from app.memory import expand_topics
+from app.memory import router as memory_router
 from app.metadata import parse_filters
 from app.models import (
     AgentRun,
@@ -58,6 +60,7 @@ from app.schemas import (
 from app.security import current_user, hash_password, issue_token, owned_kb, verify_password
 from app.settings import Settings
 from app.strategies import effective_kb, expanded_queries
+from app.tools import ARGUMENTS, TOOL_SPECS
 from app.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -459,6 +462,9 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
         kb = effective_kb(await owned_kb(body.kb_id, user.id), body.strategy)
         application = None
         mode = body.mode
+        expanded, topics = await expand_topics(body.query, user.id, kb.id)
+        if topics:
+            body = body.model_copy(update={"query": expanded})
         if body.application_id:
             application = await owned_application(body.application_id, user.id, kb.id)
             kb = effective_kb(kb, application.strategy)
@@ -517,6 +523,8 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
                 "output_type": body.output_type,
                 "review_artifacts": body.review_artifacts,
             }
+            if topics:
+                snapshot["memory_keys"] = topics
             if application:
                 snapshot.update(
                     application_prompt=application.prompt, fallback_answer=application.fallback
@@ -652,41 +660,30 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
                     "enabled": True,
                     "description": "复用当前授权知识库检索管道",
                 },
-                {
-                    "name": "calculator",
-                    "enabled": "calculator" not in disabled,
-                    "description": "安全算术工具",
-                },
-                {
-                    "name": "current_time",
-                    "enabled": "current_time" not in disabled,
-                    "description": "读取上海或 UTC 当前系统时间",
-                },
+                *[
+                    {
+                        "name": item["name"],
+                        "description": item["description"],
+                        "enabled": item["name"] not in disabled,
+                    }
+                    for item in (spec["function"] for spec in TOOL_SPECS)
+                ],
             ]
         )
 
-    @app.put("/api/tools/calculator")
-    async def toggle_calculator(enabled: bool, user: User = Depends(current_user)):
-        tool, _ = await ToolDefinition.get_or_create(
-            owner_id=user.id, name="calculator", defaults={"enabled": enabled}
+    @app.put("/api/tools/{name}")
+    async def toggle_tool(name: str, enabled: bool, user: User = Depends(current_user)):
+        if name not in ARGUMENTS:
+            raise HTTPException(404, "工具不存在")
+        tool, _ = await ToolDefinition.update_or_create(
+            owner_id=user.id, name=name, defaults={"enabled": enabled}
         )
-        tool.enabled = enabled
-        await tool.save(update_fields=["enabled"])
         return ok({"name": tool.name, "enabled": enabled})
 
     @app.get("/api/prompts/generation")
     async def get_prompt(user: User = Depends(current_user)):
         prompt = await PromptTemplate.get_or_none(owner_id=user.id, name="generation")
         return ok({"content": prompt.content if prompt else "用中文回答，先给结论，再列依据。"})
-
-    @app.put("/api/tools/current_time")
-    async def toggle_clock(enabled: bool, user: User = Depends(current_user)):
-        tool, _ = await ToolDefinition.get_or_create(
-            owner_id=user.id, name="current_time", defaults={"enabled": enabled}
-        )
-        tool.enabled = enabled
-        await tool.save(update_fields=["enabled"])
-        return ok({"name": tool.name, "enabled": enabled})
 
     @app.put("/api/prompts/generation")
     async def edit_prompt(body: PromptEdit, user: User = Depends(current_user)):
@@ -748,6 +745,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool | None = 
         )
 
     app.include_router(management_router)
+    app.include_router(memory_router)
     app.include_router(artifact_router)
     return app
 

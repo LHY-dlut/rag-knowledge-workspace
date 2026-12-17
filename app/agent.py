@@ -17,27 +17,20 @@ from app.observability import record_span
 from app.providers import CheckProtocolError, GradeProtocolError, ModelProvider
 from app.retrieval import AdvancedRetrieverPipeline
 from app.schemas import (
+    EvidenceReview,
     GradeAnswerBindingDecision,
     GradeBindingDecision,
     GradeDecision,
     Judgment,
     MetadataFilter,
+    ResearchPlan,
     RetrievalConfig,
     RetrievalResult,
     RewriteDecision,
 )
 from app.strategies import expanded_queries
 from app.temporal_binding import answer_year_predicate_binding
-from app.tools import (
-    CALCULATOR_TOOL,
-    CLOCK_TOOL,
-    SEARCH_TOOL,
-    CalculatorArguments,
-    ClockArguments,
-    SearchArguments,
-    calculate,
-    current_time,
-)
+from app.tools import ARGUMENTS, HANDLERS, PREFIXES, SEARCH_TOOL, TOOL_SPECS, SearchArguments
 
 FALLBACK_ANSWER = (
     "资料库中暂无足够依据回答这个问题。请补充相关文档，或把问题限定到已上传资料的范围。"
@@ -55,12 +48,15 @@ class GraphState(TypedDict, total=False):
     history: list[dict[str, str]]
     filters: MetadataFilter
     mode: Literal["agent", "rag"]
-    route: Literal["knowledge", "calculator", "current_time"]
+    route: Literal["knowledge", "calculator", "current_time", "days_between", "convert_unit"]
     worker: str
     reason: str
     tool_transport: str
     grade_policy: dict
     applied_filters: dict
+    research_questions: list[str]
+    evidence_review: dict
+    memory_keys: list[str]
     tool_arguments: dict[str, Any]
     grade_retries: int
     check_retries: int
@@ -148,11 +144,37 @@ class RAGAgent:
         self.check_policy = check_policy
         self.provider, self.retriever = provider, retriever
         retrieval = StateGraph(GraphState)
-        for name in ("rewrite", "retrieve", "grade"):
+        for name in ("rewrite", "planner_agent", "retrieve", "analyst_agent", "grade"):
             retrieval.add_node(name, self._wrap(name, getattr(self, name)))
         retrieval.add_edge(START, "rewrite")
-        retrieval.add_edge("rewrite", "retrieve")
-        retrieval.add_edge("retrieve", "grade")
+        retrieval.add_conditional_edges(
+            "rewrite",
+            lambda state: (
+                "planner_agent"
+                if (
+                    state["mode"] == "agent"
+                    and state["kb"].config.get("multi_agent")
+                    and "research_questions" not in state
+                )
+                else "retrieve"
+            ),
+            ["planner_agent", "retrieve"],
+        )
+        retrieval.add_edge("planner_agent", "retrieve")
+        retrieval.add_conditional_edges(
+            "retrieve",
+            lambda state: (
+                "analyst_agent"
+                if "research_questions" in state and "evidence_review" not in state
+                else "grade"
+            ),
+            ["analyst_agent", "grade"],
+        )
+        retrieval.add_conditional_edges(
+            "analyst_agent",
+            lambda state: "retrieve" if state["evidence_review"]["search_again"] else "grade",
+            ["retrieve", "grade"],
+        )
         retrieval.add_edge("grade", END)
 
         tools = StateGraph(GraphState)
@@ -188,12 +210,13 @@ class RAGAgent:
         if config.structured_filters:
             query, filters = parse_filters(query, filters)
         constraints = filters.model_dump(exclude_defaults=True)
-        if constraints:
-            # A scoped search must not be delegated to a calculator or clock.
+        if constraints or state.get("memory_keys"):
+            # Scoped questions and remembered topics must stay in knowledge retrieval.
             return {
                 "query": query,
                 "filters": filters,
                 "applied_filters": constraints,
+                "memory_keys": state.get("memory_keys", []),
                 "route": "knowledge",
             }
         return await self.route(state)
@@ -313,9 +336,7 @@ class RAGAgent:
                 "name", flat=True
             )
         )
-        tools = [SEARCH_TOOL] + [
-            t for t in (CALCULATOR_TOOL, CLOCK_TOOL) if t["function"]["name"] not in disabled
-        ]
+        tools = [SEARCH_TOOL] + [t for t in TOOL_SPECS if t["function"]["name"] not in disabled]
         decision = await self.provider.route(state["query"], state.get("history", []), tools)
         calls = decision.get("tool_calls", [])
         if len(calls) != 1:
@@ -323,12 +344,9 @@ class RAGAgent:
             return {"route": "knowledge"}
         fn = calls[0]["function"]
         arguments = json.loads(fn["arguments"])
-        if fn["name"] == "calculator" and "calculator" not in disabled:
-            arguments = CalculatorArguments.model_validate(arguments).model_dump()
-            return {"route": "calculator", "tool_arguments": arguments}
-        if fn["name"] == "current_time" and "current_time" not in disabled:
-            arguments = ClockArguments.model_validate(arguments).model_dump()
-            return {"route": "current_time", "tool_arguments": arguments}
+        if fn["name"] in ARGUMENTS and fn["name"] not in disabled:
+            arguments = ARGUMENTS[fn["name"]].model_validate(arguments).model_dump()
+            return {"route": fn["name"], "tool_arguments": arguments}
         if fn["name"] == "search_knowledge":
             arguments = SearchArguments.model_validate(arguments)
             config = RetrievalConfig.model_validate(state["kb"].config)
@@ -338,7 +356,7 @@ class RAGAgent:
 
     async def authorize(self, state: GraphState):
         name = state["route"]
-        schema = {"current_time": ClockArguments, "calculator": CalculatorArguments}.get(name)
+        schema = ARGUMENTS.get(name)
         if schema is None or await ToolDefinition.exists(
             owner_id=state["owner_id"], name=name, enabled=False
         ):
@@ -352,14 +370,19 @@ class RAGAgent:
         name, arguments = state["route"], state["tool_arguments"]
         if self.tool_transport == "mcp":
             result = await call_mcp_tool(name, arguments)
-        elif name == "current_time":
-            result = current_time(**arguments)
-        elif name == "calculator":
-            result = calculate(**arguments)
+        elif name in HANDLERS:
+            result = HANDLERS[name](**arguments)
         else:
             raise ValueError("工具未注册")
-        prefix = "当前系统时间：" if name == "current_time" else "计算结果："
+        prefix = PREFIXES[name]
         return {"answer": prefix + result, "rejected": False, "tool_transport": self.tool_transport}
+
+    @staticmethod
+    def _research_queries(query, questions, variants, followup=""):
+        # Keep the accepted follow-up and subquestions on later Grade retries.
+        # An unchanged rewrite must not discard the plan and force another search.
+        ordered = [query, followup, *questions, *variants]
+        return list(dict.fromkeys(text.strip() for text in ordered if text.strip()))[:4]
 
     async def rewrite(self, state: GraphState):
         config = RetrievalConfig.model_validate(state["kb"].config)
@@ -369,7 +392,8 @@ class RAGAgent:
             else state["query"]
         )
         if not config.query_rewrite and not config.multi_query and not config.hyde:
-            return {"standalone_query": query, "queries": [query], "hypothetical_document": ""}
+            queries = state["queries"] if "research_questions" in state else [query]
+            return {"standalone_query": query, "queries": queries, "hypothetical_document": ""}
         decision = await self.provider.structured(
             RewriteDecision,
             "rewrite",
@@ -384,11 +408,62 @@ class RAGAgent:
         )
         standalone = decision.standalone_query if config.query_rewrite else query
         queries = expanded_queries(state["query"], standalone, decision.queries, config.multi_query)
+        if "research_questions" in state:
+            queries = self._research_queries(
+                standalone,
+                state["research_questions"],
+                queries,
+                state.get("evidence_review", {}).get("followup", ""),
+            )
         return {
             "standalone_query": standalone,
             "queries": queries,
             "hypothetical_document": decision.hypothetical_document if config.hyde else "",
         }
+
+    async def planner_agent(self, state: GraphState):
+        """Decompose once. The user question remains the target of Grade, generation and Check."""
+        query = state.get("standalone_query", state["query"])
+        plan = await self.provider.structured(ResearchPlan, "research_plan", {"query": query})
+        questions = list(
+            dict.fromkeys(q.strip() for q in plan.questions if q.strip() and q.strip() != query)
+        )
+        queries = self._research_queries(query, questions, state["queries"])
+        return {"research_questions": questions, "queries": queries}
+
+    async def analyst_agent(self, state: GraphState):
+        """Read this retrieval only. Request at most one new search from the shared retry budget."""
+        sources = {s.source_id: s.content for s in state["retrieval"].sources}
+        review = EvidenceReview(source_ids=[], followup="")
+        if sources:
+            review = await self.provider.structured(
+                EvidenceReview,
+                "evidence_review",
+                {
+                    "query": state.get("standalone_query", state["query"]),
+                    "questions": state["research_questions"],
+                    "sources": sources,
+                },
+            )
+        valid = set(review.source_ids) <= sources.keys()
+        followup = review.followup.strip()
+        retries = state.get("grade_retries", 0)
+        limit = RetrievalConfig.model_validate(state["kb"].config).grade_retry_limit
+        search = bool(valid and followup and followup not in state["queries"] and retries < limit)
+        audit = {
+            "search_again": search,
+            "source_ids": list(dict.fromkeys(review.source_ids)) if valid else [],
+            "valid_ids": valid,
+            "followup": followup if search else "",
+        }
+        update = {"evidence_review": audit}
+        if search:
+            # Never turn the retrieval agent's output into a fact, a filter or a tool command.
+            update["queries"] = self._research_queries(
+                state["queries"][0], state["research_questions"], state["queries"], followup
+            )
+            update["grade_retries"] = retries + 1
+        return update
 
     async def _retrieval_snapshot(self, state: GraphState) -> dict:
         # The KB in state is the run's configuration snapshot, not a live row.
@@ -608,6 +683,12 @@ class RAGAgent:
                 {
                     "evidence_assessment": assessment,
                     "revision_feedback": state.get("feedback", ""),
+                    **(
+                        {"graph_paths": state["retrieval"].diagnostics["graph_paths"]}
+                        if getattr(self.provider, "lexical_demo", False)
+                        and state["retrieval"].diagnostics.get("graph_paths")
+                        else {}
+                    ),
                 },
                 ensure_ascii=False,
             ),
