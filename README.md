@@ -47,6 +47,12 @@ docker compose -p inkseek up --build -d
 
 可以把[这三道示例题](examples/evaluation_cases.json)的内容复制到「质量评测」，一次检查期限、住宿上限和逾期罚款。评测页把模型输出格式异常导致的技术拒答单独列出，避免将它计入正确拒答。
 
+## 试试跨文档问答
+
+把[星河分工](examples/星河分工.md)和[青松小组](examples/青松小组.md)上传到一个新知识库。在「检索策略」勾选「多智能体协作」和「关系图检索」，保存后选择「Agent 循环」。
+
+问 **星河项目的负责团队是谁？该团队的负责人是谁？** 在[执行过程](docs/workflow.md#跨文档问答)里可以看到规划员如何拆题，查证员是否发起补查。点开“星河项目 → 青松小组 → 林岚”之间的两条关系，分别核对分工和人员名单。常问这个项目时，可以把“星河项目”保存为「主题记忆」，在新对话里输入 `@{主线}` 代替全称。
+
 ## 代码导航
 
 后端用 FastAPI 提供接口，MySQL 保存文档、任务和对话，PostgreSQL / pgvector 存储向量。Vue 3 前端通过 SSE 展示执行进度。
@@ -56,5 +62,6 @@ docker compose -p inkseek up --build -d
 | 上传、解析、分块与索引发布 | [入库](app/ingestion.py) · [分块](app/chunking.py) · [数据库迁移](app/migrations/) |
 | 混合检索、筛选与重排 | [检索管线](app/retrieval.py) · [元数据条件](app/metadata.py) |
 | Supervisor、证据判断与答案核验 | [状态图](app/agent.py) · [轻量核验](app/light_check.py) |
+| 跨文档关系、主题记忆和工具 | [两跳检索](app/relation_graph.py) · [主题记忆](app/memory.py) · [MCP 服务](app/mcp_server.py) |
 | 任务、流式事件和成果确认 | [聊天任务](app/chat_jobs.py) · [成果接口](app/artifact_api.py) · [前端](frontend/src/) |
 | 测试与评测 | [工作流测试](tests/test_supervisor_flow.py) · [评测工具](benchmark/) · [开发脚本](scripts/) |
