@@ -103,7 +103,12 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
     await page.getByRole('heading', { name: '最终证据上下文', exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'ui_retrieval.png'), fullPage: true });
     await nav('检索策略');
-    assert.equal(await page.getByRole('switch').count(), 8);
+    assert.equal(await page.getByRole('switch').count(), 10);
+    for (const name of ['多智能体协作', '关系图检索']) {
+      const control = page.locator('.switch-item').filter({ has: page.getByRole('switch', { name }) });
+      await control.locator('.el-switch').waitFor();
+      assert.equal(await control.getByRole('switch').getAttribute('aria-checked'), 'false');
+    }
     await nav('质量评测');
     await page.getByRole('button', { name: '运行评测', exact: true }).click();
     await page.getByRole('heading', { name: '质量指标', exact: true }).waitFor({ timeout: T_LONG });
@@ -248,16 +253,63 @@ const { chromium: playwright } = require(process.env.PLAYWRIGHT_MODULE || 'playw
       await composer.waitFor();
       assert.equal(await composer.inputValue(), '');
       extra.push('mobile_navigation_and_document_actions', 'logout_discards_draft');
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.getByRole('button', { name: '＋ 创建知识库', exact: true }).click();
+      await page.getByPlaceholder('知识库名称', { exact: true }).fill('项目协作手册');
+      await page.getByRole('button', { name: '创建', exact: true }).click();
+      await page.locator('.sidebar').getByText('项目协作手册', { exact: true }).waitFor();
+      await nav('文档与片段');
+      for (const file of ['星河分工.md', '青松小组.md']) {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'),
+          page.getByRole('button', { name: '＋ 上传文档', exact: true }).click()]);
+        await chooser.setFiles(path.resolve(__dirname, '../examples/', file));
+        await page.locator('.document-row').filter({ hasText: file }).getByText('ready', { exact: true }).waitFor({ timeout: T });
+      }
+      await nav('检索策略');
+      for (const title of ['多智能体协作', '关系图检索']) {
+        await page.locator('.switch-item').filter({ hasText: title }).locator('.el-switch').click();
+      }
+      const saved = page.waitForResponse(r => r.url().endsWith('/config') && r.request().method() === 'PUT');
+      await page.getByRole('button', { name: '保存策略' }).click();
+      assert.equal((await saved).status(), 200);
+      await nav('知识问答');
+      const shelf = page.getByRole('button', { name: '主题记忆', exact: true });
+      await shelf.click();
+      await page.getByPlaceholder('例如，主线').fill('主线');
+      await page.getByPlaceholder('例如，星河项目').fill('星河项目');
+      await page.getByRole('button', { name: '保存主题' }).click();
+      await page.getByRole('button', { name: '插入主题 主线' }).waitFor({ timeout: T });
+      await page.reload();
+      await shelf.click();
+      await page.getByRole('button', { name: '插入主题 主线' }).click();
+      assert.equal(await composer.inputValue(), '@{主线}');
+      await composer.fill('@{主线}的负责团队是谁？该团队的负责人是谁？');
+      await page.getByRole('button', { name: '发送 ↗', exact: true }).click();
+      const pathCard = page.locator('.chat-inspector .paths');
+      await page.locator('.message.assistant .answer-text').filter({ hasText: '林岚' }).waitFor({ timeout: T });
+      await page.getByRole('button', { name: '发送 ↗', exact: true }).waitFor();
+      assert.deepEqual(await pathCard.locator('.node').allTextContents(), ['星河项目', '青松小组', '林岚']);
+      await pathCard.locator('summary').last().click();
+      await pathCard.getByText(/青松小组.md/).waitFor();
+      await page.getByText('证据查证员', { exact: true }).first().waitFor();
+      await page.screenshot({ path: path.join(output, 'ui_graph.png'), animations: 'disabled' });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await shelf.click();
+      await page.getByRole('button', { name: '插入主题 主线' }).waitFor();
+      assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+      await page.screenshot({ path: path.join(output, 'ui_memory.png'), animations: 'disabled' });
+      extra.push('memory_reload', 'two_hop_graph_sources', 'multi_agent_steps', 'mobile_memory');
+
     }
     assert.deepEqual(errors, []);
     const result = { passed: true, checks: ['registration', 'knowledge_base', 'sample_upload',
-      'ready_status', 'chat_final_answer_and_citations', 'inline_reference_to_source', 'retrieval_debug', 'eight_switches', 'evaluation_chart',
+      'ready_status', 'chat_final_answer_and_citations', 'inline_reference_to_source', 'retrieval_debug', 'ten_switches', 'evaluation_chart',
       'supervisor_trace', 'review_after_refresh', 'feedback_regression', ...extra,
       'three_strategy_comparison', 'document_generated_dataset', 'application_creation_and_chat',
       'feedback_and_manual_dataset', 'model_connectivity_test', 'replacement_file_and_new_revision',
       'refresh_login_and_history', 'explicit_cancel_and_draft_cleanup', 'refresh_active_run_recovery', 'mocked_missing_judge_values_render', 'mocked_protocol_error_render'],
       page_errors: errors, screenshots: ['ui_documents.png', 'ui_chat.png', 'ui_trace.png', 'ui_review.png', 'ui_retrieval.png', 'ui_evaluation.png',
-        ...(extra.includes('retrieval_reuse_live_and_history') ? ['ui_retrieval_reuse.png'] : []),
+        ...(extra.includes('retrieval_reuse_live_and_history') ? ['ui_retrieval_reuse.png', 'ui_graph.png', 'ui_memory.png'] : []),
         'ui_comparison.png', 'ui_applications.png', 'ui_feedback.png', 'ui_replacement.png', 'ui_recovery.png', 'ui_missing_judge.png'], mocked_checks: ['mocked_missing_judge_values_render', 'mocked_protocol_error_render'] };
     fs.writeFileSync(path.resolve(path.join(output, 'ui_e2e.json')), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result, null, 2));

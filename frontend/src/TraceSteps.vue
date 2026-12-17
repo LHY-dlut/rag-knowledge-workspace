@@ -1,10 +1,15 @@
 <script setup>
 import { computed } from 'vue'
+import EvidencePaths from './EvidencePaths.vue'
 import { retrievalSummary, stepStatusText, traceRows } from './run_state.js'
 
 const props = defineProps({ steps: { type: Array, required: true }, compact: Boolean })
 const rows = computed(() => traceRows(props.steps))
 const retrieval = computed(() => retrievalSummary(props.steps))
+const paths = computed(() => {
+  const last = props.steps.findLast(step => step.node === 'retrieve' && step.status === 'completed')
+  return (last?.output ?? last?.output_summary)?.retrieval?.graph_paths
+})
 
 // The drawer keeps the original identifiers for matching a step to its JSON.
 const shortNotes = new Map([
@@ -22,6 +27,7 @@ const shortNotes = new Map([
 </script>
 
 <template>
+  <EvidencePaths :paths="paths"/>
   <div v-if="retrieval" class="retrieval-summary">
     <dl aria-label="已完成的检索">
       <div><dt>检索轮次</dt><dd>{{ retrieval.rounds }} 轮</dd></div>

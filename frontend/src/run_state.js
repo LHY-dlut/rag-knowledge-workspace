@@ -13,6 +13,7 @@ export function stepStatusText(step) {
 }
 
 const nodeLabels = {
+  planner_agent: '检索规划员', analyst_agent: '证据查证员',
   supervisor: '任务调度', route: '路由选择', authorize: '工具授权', tool: '工具调用',
   rewrite: '改写问题', retrieve: '检索证据', grade: '证据判断', generate: '生成草稿',
   check: '答案核验', fallback: '拒答', artifact: '生成成果', artifact_review: '成果确认',
@@ -51,6 +52,17 @@ function stepNotes(step) {
   const add = value => { if (typeof value === 'string' && value.trim()) lines.push(value) }
   if (output.worker) add(`交给 ${output.worker}`)
   if (output.route) add(`路由 · ${output.route}`)
+  if (output.memory_keys?.length) add('使用主题 · ' + output.memory_keys.join('、'))
+  if (output.research_questions) {
+    if (!output.research_questions.length) add('使用原问题检索')
+    for (const question of output.research_questions) add('子问题 · ' + question)
+  }
+  const review = output.evidence_review
+  if (review) {
+    if (!review.valid_ids) add('来源编号无效，交由证据判断复核')
+    if (review.source_ids?.length) add('相关来源 · ' + review.source_ids.join('、'))
+    add(review.search_again ? '补查 · ' + review.followup : '交由证据判断')
+  }
   const filters = output.applied_filters
   if (filters?.tags?.length) add(`标签 · ${filters.tags.join('、')}`)
   if (filters?.file_types?.length) add(`类型 · ${filters.file_types.join('、')}`)

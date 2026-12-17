@@ -16,6 +16,8 @@ import { api, scopedApi, streamChat } from './api.js'
 import { readWorkspace, saveWorkspace, clearWorkspace, restoredConversation } from './workspace.js'
 import { markInterruptedSteps } from './run_state.js'
 import TraceSteps from './TraceSteps.vue'
+import MemoryShelf from './MemoryShelf.vue'
+import EvidencePaths from './EvidencePaths.vue'
 import { readConversation, streamThenRefresh } from './chat_completion.js'
 import ArtifactCard from './ArtifactCard.vue'
 import { applyArtifactEvent, applyRunArtifacts, artifactNames, conversionTypes, convertArtifact, reviewArtifact } from './artifact_view.js'
@@ -128,6 +130,8 @@ const switches = [
   ['hyde', 'HyDE', '生成假设文本辅助向量召回'], ['hybrid', '混合检索', '向量与 BM25 双路融合'],
   ['rerank', '语义重排', '对子块候选重新判断相关性'], ['parent_retrieval', '父块回溯', '以完整父块作为回答证据'],
   ['structured_filters', '问题前缀筛选', '识别问题开头的标签、类型和文件名条件'],
+  ['multi_agent', '多智能体协作', '规划子问题并独立查证。Agent 模式最多额外两次模型判断，补查占用已有重试额度。'],
+  ['graph_retrieval', '关系图检索', '沿原文中的实体关系查找最多两跳，在检索调试中展开每条边。'],
   ['adaptive_grade', '自适应证据判断', '证据明确时简化判断，在运行记录中查看选择原因'],
 ]
 const numeric = [
@@ -480,7 +484,7 @@ watch(selectedId, async (id, previous) => {
   traceDialog.value = false; trace.value = null; feedbackDialog.value = false
   chunkDialog.value = false; editChunk.value = null; chunks.value = []
   datasets.value = []; feedbackItems.value = []; regression.value = null
-  config.value = { adaptive_grade: false, structured_filters: false, ...JSON.parse(JSON.stringify(kb.value?.config || {})) }
+  config.value = { graph_retrieval: false, multi_agent: false, adaptive_grade: false, structured_filters: false, ...JSON.parse(JSON.stringify(kb.value?.config || {})) }
   await nextTick()
   if (revision !== libraryRevision) return
   restoringSelection = false
@@ -684,7 +688,8 @@ onUnmounted(() => {
                 resize="none" aria-label="输入问题" placeholder="输入问题，Ctrl / ⌘ + Enter 发送"
                 @keydown.ctrl.enter.prevent="send" @keydown.meta.enter.prevent="send"/>
               <div class="composer-footer">
-                <span><el-icon><Link/></el-icon>{{ outputType === 'answer' ? '回答附原文引用' : '确认后保存成果' }}</span>
+                <MemoryShelf :key="selectedId" :kb-id="selectedId" :request="request" :disabled="sending" @insert="text => useQuestion(query + text)"/>
+                <span class="source-tip"><el-icon><Link/></el-icon>{{ outputType === 'answer' ? '回答附原文引用' : '确认后保存成果' }}</span>
                 <el-button v-if="sending" @click="cancelChat">停止生成</el-button>
                 <el-button v-else type="primary" aria-label="发送 ↗" :disabled="!query.trim()" @click="send">
                   发送<el-icon class="el-icon--right"><Position/></el-icon>
@@ -759,9 +764,10 @@ onUnmounted(() => {
           </p>
           <p v-if="kb?.config?.structured_filters" class="muted">问题前缀与手动条件同时生效，例如「{{ filterExample }}」</p>
         </section>
-          <section v-if="debugResult" class="panel result-panel"><div class="panel-title"><h3>候选子块与分数</h3><span class="muted">{{ debugResult.diagnostics.elapsed_ms || 0 }} ms</span></div><el-table :data="debugResult.candidates"><el-table-column prop="content" label="子块文本" min-width="280" show-overflow-tooltip/><el-table-column prop="cosine_score" label="Cosine" width="100"/><el-table-column prop="bm25_score" label="BM25" width="100"/><el-table-column prop="rrf_score" label="RRF" width="120"/><el-table-column prop="rerank_score" label="Rerank" width="100"/></el-table><h3>最终证据上下文</h3><details v-for="source in debugResult.sources" :key="source.source_id" class="citation" open><summary>[{{ source.source_id }}] {{ source.filename }} · {{ source.location }}</summary><p>{{ source.content }}</p></details><p v-if="!debugResult.sources.length" class="muted">没有满足当前条件的证据。</p><details><summary>诊断详情</summary><pre>{{ JSON.stringify(debugResult.diagnostics, null, 2) }}</pre></details></section>
+          <section v-if="debugResult" class="panel result-panel"><div class="panel-title"><h3>候选子块与分数</h3><span class="muted">{{ debugResult.diagnostics.elapsed_ms || 0 }} ms</span></div><el-table :data="debugResult.candidates"><el-table-column prop="content" label="子块文本" min-width="280" show-overflow-tooltip/><el-table-column prop="cosine_score" label="Cosine" width="100"/><el-table-column prop="bm25_score" label="BM25" width="100"/><el-table-column prop="rrf_score" label="RRF" width="120"/><el-table-column prop="rerank_score" label="Rerank" width="100"/></el-table><EvidencePaths :paths="debugResult.diagnostics.graph_paths"/><h3>最终证据上下文</h3><details v-for="source in debugResult.sources" :key="source.source_id" class="citation" open><summary>[{{ source.source_id }}] {{ source.filename }} · {{ source.location }}</summary><p>{{ source.content }}</p></details><p v-if="!debugResult.sources.length" class="muted">没有满足当前条件的证据。</p><details><summary>诊断详情</summary><pre>{{ JSON.stringify(debugResult.diagnostics, null, 2) }}</pre></details></section>
         </template>
         <section v-if="page === 'strategy'" class="panel"><div class="panel-title"><h3>检索与证据判断</h3><el-select v-model="preset" style="width: 200px" @change="applyPreset"><el-option label="当前自定义策略" value="custom"/><el-option label="基线 · 纯向量" value="dense"/><el-option label="进阶 · 混合检索" value="hybrid"/><el-option label="完整链路" value="full"/></el-select><el-button type="primary" @click="saveStrategy">保存策略</el-button></div><div class="switch-grid"><div v-for="[key, label, description] in switches" :key="key" class="switch-item"><div><h4>{{ label }}</h4><p>{{ description }}</p></div><el-switch v-model="config[key]" :aria-label="label"/></div></div>
+          <p v-if="config.graph_retrieval" class="filter-help">可上传两份资料，分别写入“星河项目的负责团队是青松小组。”和“青松小组的负责人是林岚。”，再问“星河项目的负责团队是谁？该团队的负责人是谁？”</p>
           <p v-if="config.structured_filters" class="filter-help">
             在问题开头写筛选条件，用空格分隔。可重复写标签，文档需包含全部标签。例如「{{ filterExample }}」
           </p>
